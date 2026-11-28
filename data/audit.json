@@ -1,0 +1,18 @@
+{
+  "auditedRange": "demo",
+  "updatedAt": "2026-11-28T00:00:00.000Z",
+  "criticalIssues": [],
+  "highIssues": [],
+  "easyWins": [
+    {
+      "id": "W1",
+      "action": "Fix broken demo URL redirect",
+      "location": "/old-page/ (confirm 301 to live page)",
+      "effort": "30m",
+      "owner": "Dev",
+      "rationale": "Demo Easy Win — tick Addressed only after the live site is fixed; verify uses connected tools."
+    }
+  ],
+  "competitiveBenchmark": [],
+  "note": "Demo audit fixture. Replace with your engagement export."
+}

@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Onboarding — SEO Board</title>
+<link rel="stylesheet" href="assets/site-nav.css">
+<style>
+  body { margin: 0; background: var(--paper, #f5f6f8); font-family: "Source Sans 3", system-ui, sans-serif; color: var(--ink, #12181f); }
+  main { max-width: 640px; margin: 24px auto 48px; padding: 0 16px; }
+  h1 { font-family: Manrope, system-ui, sans-serif; font-size: 26px; margin: 0 0 8px; }
+  .lede { color: var(--ink-soft, #4b5563); font-size: 14px; margin: 0 0 20px; }
+  ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+  li { background: #fff; border: 1px solid var(--line, #e2e5ea); border-radius: 12px; padding: 14px 16px; }
+  li.done { border-color: var(--good, #1e8e5a); background: var(--good-soft, #e4f5ec); }
+  li h2 { margin: 0 0 6px; font-size: 15px; font-family: Manrope, sans-serif; }
+  li p { margin: 0; font-size: 13px; color: var(--ink-soft, #4b5563); }
+  .status { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--accent, #0e7a82); }
+  li.done .status { color: var(--good, #1e8e5a); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Onboarding checklist</h1>
+  <p class="lede">Bring your own Supabase project, API host, and Google credentials. Work through these steps once per company.</p>
+  <ol id="steps"></ol>
+</main>
+<script src="assets/site-nav.js"></script>
+<script src="assets/app-config.js"></script>
+<script src="assets/live-api.js"></script>
+<script>
+(function () {
+  var steps = [
+    {
+      id: 'signin',
+      title: 'Sign in',
+      detail: 'Accept your invite email, set a password, and sign in at login.html.',
+      done: function () { return !!(window.GbLive && GbLive.sessionAlive && GbLive.sessionAlive()); },
+    },
+    {
+      id: 'api',
+      title: 'Live API configured',
+      detail: 'GB_CONFIG.apiBase points at your Express API (Render, Fly, etc.).',
+      done: function () { return !!(window.GbLive && GbLive.base()); },
+    },
+    {
+      id: 'google',
+      title: 'Connect Google Search Console + GA4',
+      detail: 'Use Connect Google in the left nav so sync and Addressed verify can run.',
+      done: function () { return false; },
+      async: true,
+    },
+    {
+      id: 'clarity',
+      title: 'Connect Microsoft Clarity (optional)',
+      detail: 'Click the Clarity chip in the nav and paste your HTTPS export URL.',
+      done: function () { return false; },
+      async: true,
+    },
+    {
+      id: 'sync',
+      title: 'First data sync',
+      detail: 'Run cron jobs or POST /api/jobs/import-overview after GSC is connected.',
+      done: function () { return false; },
+      async: true,
+    },
+    {
+      id: 'team',
+      title: 'Invite teammates',
+      detail: 'Org admins can invite SEO, dev, and marketing from the nav footer.',
+      done: function () { return false; },
+    },
+  ];
+
+  async function enrichAsync() {
+    if (!window.GbLive || !GbLive.base()) return;
+    try {
+      var sync = await GbLive.sync();
+      var rows = (sync && sync.connections) || [];
+      var gsc = rows.find(function (c) { return c.provider === 'gsc' && c.status === 'connected'; });
+      var ga4 = rows.find(function (c) { return c.provider === 'ga4' && c.status === 'connected'; });
+      var clarity = rows.find(function (c) { return c.provider === 'clarity' && c.status === 'connected'; });
+      steps[2].done = function () { return !!(gsc && ga4); };
+      steps[3].done = function () { return !!clarity; };
+    } catch (e) {}
+    try {
+      var ov = await GbLive.overview();
+      steps[4].done = function () { return !!(ov && ov.gsc && ov.gsc.current); };
+    } catch (e) {}
+    render();
+  }
+
+  function render() {
+    var el = document.getElementById('steps');
+    el.innerHTML = steps.map(function (s) {
+      var ok = s.done();
+      return (
+        '<li class="' + (ok ? 'done' : '') + '" id="step-' + s.id + '">' +
+        '<div class="status">' + (ok ? 'Done' : 'To do') + '</div>' +
+        '<h2>' + s.title + '</h2><p>' + s.detail + '</p></li>'
+      );
+    }).join('');
+  }
+
+  render();
+  enrichAsync();
+})();
+</script>
+</body>
+</html>

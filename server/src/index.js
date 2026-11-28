@@ -1,0 +1,958 @@
+import { readFileSync, existsSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+import express from 'express';
+import { google } from 'googleapis';
+import { supabaseAdmin } from './db.js';
+import {
+  canAdminOrg,
+  canAsk,
+  canReadOrg,
+  canWriteTask,
+  membershipFor,
+} from './scope.js';
+import { answerAsk, runDailySync, runWeeklyReview } from './jobs.js';
+import { runPSISync } from './jobs/sync-psi.js';
+import { createPSITasks } from './jobs/create-psi-tasks.js';
+import { createPsiRouter } from './routes/psi.js';
+import {
+  ackTodaySummary,
+  claimAck,
+  listAcks,
+  shapeAck,
+  unclaimAck,
+  verifyAck,
+} from './jobs/verify-ack.js';
+import {
+  checkTeamLogin,
+  signTeamToken,
+  teamActor,
+  teamSessionMs,
+  teamUserId,
+  verifyTeamToken,
+} from './team-auth.js';
+
+const envFile = join(dirname(fileURLToPath(import.meta.url)), '..', '.env');
+if (existsSync(envFile)) {
+  for (const line of readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
+    if (m && !process.env[m[1]]) process.env[m[1]] = m[2];
+  }
+}
+
+function corsOrigin(req) {
+  const origin = (req && req.get && req.get('origin')) || '';
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return origin;
+  const list = String(process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+  const publicApp = (process.env.PUBLIC_APP_URL || '').replace(/\/$/, '');
+  if (publicApp) list.push(publicApp);
+  if (origin && list.includes(origin)) return origin;
+  if (origin && /\.pages\.dev$/i.test(origin) && list.some((a) => a.includes('.pages.dev'))) return origin;
+  if (!list.length) return origin || '*';
+  return list[0] || '*';
+}
+
+function json(res, data, status = 200) {
+  res.set('access-control-allow-origin', corsOrigin(res.req));
+  res.set('vary', 'Origin');
+  res.set('access-control-allow-headers', 'authorization, content-type, x-cron-secret, x-support-org');
+  res.set('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  return res.status(status).json(data);
+}
+
+async function actorFrom(req, db) {
+  const header = req.get('authorization') || '';
+  const token = header.toLowerCase().startsWith('bearer ') ? header.slice(7) : '';
+  if (!token) return null;
+  const team = verifyTeamToken(token);
+  if (team) return teamActor(req, team);
+  if (!db) return null;
+  const { data, error } = await db.auth.getUser(token);
+  if (error || !data.user) return null;
+  const userId = data.user.id;
+  const { data: admin } = await db.from('platform_admins').select('user_id').eq('user_id', userId).maybeSingle();
+  const { data: memberships } = await db.from('members').select('organization_id, role, organizations(status)').eq('user_id', userId);
+  return {
+    userId,
+    email: data.user.email,
+    isPlatformAdmin: Boolean(admin),
+    supportOrgId: req.get('x-support-org') || null,
+    memberships: memberships || [],
+  };
+}
+
+function orgStatus(membership) {
+  return membership && membership.organizations && membership.organizations.status;
+}
+
+function requireActor(actor, res) {
+  if (!actor) {
+    json(res, { error: 'login required' }, 401);
+    return false;
+  }
+  return true;
+}
+
+function siteAccess(actor, site) {
+  if (!site) return { error: 'not found', status: 404 };
+  if (site.organizations && site.organizations.status === 'suspended' && !(actor.isPlatformAdmin && actor.supportOrgId === site.organization_id)) {
+    return { error: 'company suspended', status: 403 };
+  }
+  if (!canReadOrg(actor, site.organization_id)) return { error: 'forbidden', status: 403 };
+  const membership = (actor.memberships || []).find((m) => m.organization_id === site.organization_id);
+  return { membership, role: membership ? membership.role : actor.isPlatformAdmin ? 'admin' : null };
+}
+
+export function createApp() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+  app.use((req, res, next) => {
+    if (req.method === 'OPTIONS') return json(res, {});
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    const warnings = [];
+    if (process.env.ALLOW_GLOBAL_GA4 === '1') {
+      warnings.push({
+        code: 'ALLOW_GLOBAL_GA4',
+        message:
+          'ALLOW_GLOBAL_GA4=1 uses a shared GA4_PROPERTY_ID for all sites — disable in multi-tenant production.',
+      });
+    }
+    if (process.env.ALLOW_GLOBAL_CLARITY === '1') {
+      warnings.push({
+        code: 'ALLOW_GLOBAL_CLARITY',
+        message:
+          'ALLOW_GLOBAL_CLARITY=1 uses CLARITY_URL for all sites — prefer per-site clarity connections.',
+      });
+    }
+    json(res, { ok: true, database: Boolean(supabaseAdmin()), warnings });
+  });
+
+  async function supabaseToken(grantType, body) {
+    const url = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
+    const key = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+    if (!url || !key) return { ok: false, status: 503, data: { error: 'auth not configured' } };
+    const res = await fetch(url + '/auth/v1/token?grant_type=' + grantType, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: 'Bearer ' + key,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) { data = { error: 'invalid auth response' }; }
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  function sessionBody(data) {
+    return {
+      access_token: data.access_token,
+      refresh_token: data.refresh_token,
+      expires_in: data.expires_in,
+      user: data.user ? { id: data.user.id, email: data.user.email } : null,
+    };
+  }
+
+  app.post('/api/auth/login', async (req, res) => {
+    const username = String((req.body && (req.body.username || req.body.email)) || '').trim();
+    const password = String((req.body && req.body.password) || '');
+    if (!username || !password) return json(res, { error: 'username and password required' }, 400);
+    if (checkTeamLogin(username, password)) {
+      const token = signTeamToken();
+      return json(res, {
+        access_token: token,
+        refresh_token: token,
+        expires_in: Math.round(teamSessionMs() / 1000),
+        user: { id: teamUserId(), email: username },
+      });
+    }
+    if (!username.includes('@')) return json(res, { error: 'Invalid username or password' }, 401);
+    const result = await supabaseToken('password', { email: username, password });
+    if (!result.ok || !result.data.access_token) {
+      return json(res, { error: result.data.error_description || result.data.error || result.data.msg || 'Sign-in failed' }, result.status === 503 ? 503 : 401);
+    }
+    json(res, sessionBody(result.data));
+  });
+
+  app.post('/api/auth/refresh', async (req, res) => {
+    const refresh = String((req.body && req.body.refresh_token) || '');
+    if (!refresh) return json(res, { error: 'refresh token required' }, 400);
+    const team = verifyTeamToken(refresh);
+    if (team) {
+      const remaining = Math.max(0, Math.round((team.exp - Date.now()) / 1000));
+      return json(res, {
+        access_token: refresh,
+        refresh_token: refresh,
+        expires_in: remaining,
+        user: { id: team.sub || teamUserId(), email: team.username },
+      });
+    }
+    const result = await supabaseToken('refresh_token', { refresh_token: refresh });
+    if (!result.ok || !result.data.access_token) {
+      return json(res, { error: result.data.error_description || result.data.error || result.data.msg || 'Session expired' }, 401);
+    }
+    json(res, sessionBody(result.data));
+  });
+
+  app.use('/api', (req, res, next) => {
+    const path = req.path || '';
+    if (path.includes('/jobs/') || path.includes('/oauth/google/callback') || path.endsWith('/health') || path.startsWith('/auth/')) return next();
+    const db = supabaseAdmin();
+    if (!db) return json(res, { error: 'database not configured' }, 503);
+    req.db = db;
+    next();
+  });
+
+  app.get('/api/me', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    json(res, { user: { id: actor.userId, email: actor.email }, isPlatformAdmin: actor.isPlatformAdmin, memberships: actor.memberships });
+  });
+
+  app.get('/api/admin/companies', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    if (!actor.isPlatformAdmin) return json(res, { error: 'forbidden' }, 403);
+    const { data, error } = await req.db.from('organizations').select('id, name, slug, status, created_at').order('created_at');
+    if (error) return json(res, { error: error.message }, 500);
+    await req.db.from('audit_log').insert({ actor_id: actor.userId, action: 'list_companies', detail: {} });
+    json(res, { companies: data });
+  });
+
+  app.post('/api/admin/companies', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    if (!actor.isPlatformAdmin) return json(res, { error: 'forbidden' }, 403);
+    const name = String(req.body.name || '').trim();
+    const domain = String(req.body.domain || '').trim().toLowerCase();
+    const email = String(req.body.adminEmail || '').trim();
+    if (!name || !domain || !email) return json(res, { error: 'name, domain, adminEmail required' }, 400);
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'company';
+    const { data: org, error } = await req.db.from('organizations').insert({ name, slug, status: 'active' }).select('id').single();
+    if (error) return json(res, { error: error.message }, 400);
+    const { data: site, error: siteError } = await req.db.from('sites').insert({ organization_id: org.id, domain, name }).select('id').single();
+    if (siteError) return json(res, { error: siteError.message }, 400);
+    const invited = await req.db.auth.admin.inviteUserByEmail(email);
+    if (invited.error) return json(res, { error: invited.error.message, organizationId: org.id, siteId: site.id }, 400);
+    await req.db.from('members').insert({ organization_id: org.id, user_id: invited.data.user.id, role: 'admin' });
+    await req.db.from('audit_log').insert({ actor_id: actor.userId, organization_id: org.id, action: 'create_company', detail: { domain, email } });
+    json(res, { organizationId: org.id, siteId: site.id });
+  });
+
+  app.post('/api/admin/companies/:id/suspend', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    if (!actor.isPlatformAdmin) return json(res, { error: 'forbidden' }, 403);
+    const status = req.body.status === 'active' ? 'active' : 'suspended';
+    const { error } = await req.db.from('organizations').update({ status }).eq('id', req.params.id);
+    if (error) return json(res, { error: error.message }, 400);
+    await req.db.from('audit_log').insert({ actor_id: actor.userId, organization_id: req.params.id, action: 'set_status', detail: { status } });
+    json(res, { ok: true, status });
+  });
+
+  app.get('/api/sites', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    let query = req.db
+      .from('sites')
+      .select('id, organization_id, domain, name, organizations(id, name, status)')
+      .order('created_at', { ascending: true });
+    const orgIds = (actor.memberships || []).map((m) => m.organization_id);
+    if (actor.isPlatformAdmin && !orgIds.length) {
+      /* platform admin: list all sites */
+    } else if (actor.isPlatformAdmin && actor.supportOrgId) {
+      query = query.eq('organization_id', actor.supportOrgId);
+    } else if (orgIds.length) {
+      query = query.in('organization_id', orgIds);
+    } else {
+      return json(res, { error: 'no company' }, 403);
+    }
+    const { data, error } = await query.limit(200);
+    if (error) return json(res, { error: error.message }, 500);
+    json(res, {
+      sites: (data || []).map((s) => ({
+        id: s.id,
+        domain: s.domain,
+        name: s.name,
+        organizationId: s.organization_id,
+        organizationName: s.organizations && s.organizations.name,
+        organizationStatus: s.organizations && s.organizations.status,
+      })),
+    });
+  });
+
+  app.post('/api/orgs/:id/invite', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const orgId = String(req.params.id || '').trim();
+    const membership = membershipFor(actor, orgId);
+    if (!membership || !canAdminOrg(membership.role)) {
+      if (!(actor.isPlatformAdmin && actor.supportOrgId === orgId)) {
+        return json(res, { error: 'forbidden' }, 403);
+      }
+    }
+    const email = String((req.body && req.body.email) || '').trim();
+    const role = String((req.body && req.body.role) || 'seo').trim();
+    if (!email || !email.includes('@')) return json(res, { error: 'valid email required' }, 400);
+    if (!['admin', 'seo', 'dev', 'marketing'].includes(role)) {
+      return json(res, { error: 'invalid role' }, 400);
+    }
+    const invited = await req.db.auth.admin.inviteUserByEmail(email);
+    if (invited.error) return json(res, { error: invited.error.message }, 400);
+    const { error: memErr } = await req.db.from('members').insert({
+      organization_id: orgId,
+      user_id: invited.data.user.id,
+      role,
+    });
+    if (memErr) return json(res, { error: memErr.message }, 400);
+    await req.db.from('audit_log').insert({
+      actor_id: actor.userId,
+      organization_id: orgId,
+      action: 'invite_member',
+      detail: { email, role },
+    });
+    json(res, { ok: true, userId: invited.data.user.id, email, role });
+  });
+
+  app.get('/api/sites/current/overview', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const { data: snap } = await req.db.from('site_snapshots').select('document, updated_at').eq('site_id', site.row.id).eq('kind', 'overview').maybeSingle();
+    if (snap && snap.document) return json(res, { ...snap.document, organizationId: site.row.organization_id, siteId: site.row.id });
+    const { data: days } = await req.db.from('metric_daily').select('day, source, payload').eq('site_id', site.row.id).order('day', { ascending: false }).limit(40);
+    json(res, assembleOverview(site.row, days || []));
+  });
+
+  app.get('/api/sites/current/issues', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const { data: issues } = await req.db.from('issues').select('*').eq('site_id', site.row.id).limit(1000);
+    const ids = (issues || []).map((i) => i.id);
+    const { data: reviews } = ids.length
+      ? await req.db.from('issue_reviews').select('*').in('issue_id', ids)
+      : { data: [] };
+    const byIssue = new Map();
+    for (const review of reviews || []) byIssue.set(review.issue_id, review);
+    const shaped = (issues || []).map((i) => ({
+      id: i.id,
+      category: i.category,
+      categoryLabel: i.category_label,
+      url: i.url,
+      action: i.action,
+      note: i.note,
+      market: i.market,
+      priority: i.priority,
+      status: i.status,
+      agentReview: byIssue.get(i.id)
+        ? {
+            why: byIssue.get(i.id).why,
+            fix: byIssue.get(i.id).fix,
+            ownerTeam: byIssue.get(i.id).owner_team,
+            effort: byIssue.get(i.id).effort,
+            observedStatus: byIssue.get(i.id).observed_status,
+          }
+        : null,
+    }));
+    json(res, {
+      issues: shaped,
+      totals: { all: shaped.length, open: shaped.filter((i) => i.status !== 'fixed').length },
+    });
+  });
+
+  app.get('/api/sites/current/tasks', async (req, res) => taskList(req, res));
+  app.get('/api/tasks', async (req, res) => taskList(req, res));
+
+  app.post('/api/tasks', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canWriteTask(site.role)) return json(res, { error: 'forbidden' }, 403);
+    const id = req.body.id || `T-${Date.now().toString(36)}`;
+    const task = {
+      id,
+      organization_id: site.row.organization_id,
+      site_id: site.row.id,
+      issue_id: req.body.issueId || null,
+      title: String(req.body.title || '').slice(0, 200),
+      details: req.body.details || '',
+      status: 'todo',
+      priority: req.body.priority || 'medium',
+      assignee: null,
+      team: req.body.team || 'SEO',
+      source: 'human',
+    };
+    if (!task.title) return json(res, { error: 'title required' }, 400);
+    const { error } = await req.db.from('tasks').insert(task);
+    if (error) return json(res, { error: error.message }, 400);
+    await req.db.from('task_events').insert({
+      task_id: id,
+      organization_id: site.row.organization_id,
+      actor: actor.email,
+      from_status: null,
+      to_status: 'todo',
+      note: 'created',
+    });
+    json(res, { ok: true, task });
+  });
+
+  app.post('/api/tasks/:id', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const { data: task } = await req.db.from('tasks').select('*').eq('id', req.params.id).maybeSingle();
+    if (!task) return json(res, { error: 'not found' }, 404);
+    if (!canReadOrg(actor, task.organization_id)) return json(res, { error: 'forbidden' }, 403);
+    const membership = (actor.memberships || []).find((m) => m.organization_id === task.organization_id);
+    if (!canWriteTask(membership && membership.role)) return json(res, { error: 'forbidden' }, 403);
+    const next = req.body.status || task.status;
+    await req.db.from('tasks').update({
+      status: next,
+      assignee: req.body.assignee === undefined ? task.assignee : req.body.assignee,
+      completed_at: next === 'done' ? new Date().toISOString() : null,
+    }).eq('id', task.id);
+    await req.db.from('task_events').insert({
+      task_id: task.id,
+      organization_id: task.organization_id,
+      actor: actor.email,
+      from_status: task.status,
+      to_status: next,
+      note: req.body.note || null,
+    });
+    json(res, { ok: true });
+  });
+
+  app.get('/api/sites/current/sync', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const { data } = await req.db
+      .from('connections')
+      .select('provider, status, last_sync_at, last_error, external_property_id')
+      .eq('site_id', site.row.id);
+    json(res, {
+      connections: (data || []).map((row) => ({
+        provider: row.provider,
+        status: row.status,
+        last_sync_at: row.last_sync_at,
+        last_error: row.last_error,
+        has_property: !!row.external_property_id,
+        external_property_id: row.external_property_id || null,
+      })),
+    });
+  });
+
+  // Per-site Clarity export URL (HTTPS JSON feed). Org admin only.
+  app.post('/api/sites/current/clarity', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canAdminOrg(site.role) && !actor.isPlatformAdmin) return json(res, { error: 'forbidden' }, 403);
+    const clarityUrl = String((req.body && (req.body.url || req.body.clarityUrl)) || '').trim();
+    if (!/^https:\/\//i.test(clarityUrl)) return json(res, { error: 'https clarity export URL required' }, 400);
+    const { error } = await req.db.from('connections').upsert({
+      organization_id: site.row.organization_id,
+      site_id: site.row.id,
+      provider: 'clarity',
+      status: 'connected',
+      external_property_id: clarityUrl,
+      last_error: null,
+    }, { onConflict: 'site_id,provider' });
+    if (error) return json(res, { error: error.message }, 500);
+    json(res, { ok: true, provider: 'clarity', url: clarityUrl });
+  });
+
+  app.get('/api/sites/current/export/issues.csv', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const { data } = await req.db.from('issues').select('id, url, category, priority, status, action').eq('site_id', site.row.id);
+    const lines = ['id,url,category,priority,status,action'].concat(
+      (data || []).map((i) => [i.id, i.url, i.category, i.priority, i.status, i.action].map(csv).join(','))
+    );
+    res.set('content-type', 'text/csv');
+    res.send(lines.join('\n'));
+  });
+
+  app.post('/api/ask', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canAsk(site.role)) return json(res, { error: 'forbidden' }, 403);
+    const message = String(req.body.message || '').trim();
+    if (!message) return json(res, { error: 'message required' }, 400);
+    try {
+      const out = await answerAsk(req.db, {
+        organizationId: site.row.organization_id,
+        siteId: site.row.id,
+        userId: actor.userId,
+        message,
+        threadId: req.body.threadId || null,
+      });
+      json(res, out);
+    } catch (err) {
+      json(res, { error: err.message }, err.status || 500);
+    }
+  });
+
+  // Addressed / live checkbox: human claims, LLM verifies against stored evidence.
+  app.get('/api/ack', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    try {
+      const today = req.query.today === '1' || req.query.today === 'true';
+      if (today) {
+        json(res, { ok: true, summary: await ackTodaySummary(req.db, site.row.id) });
+        return;
+      }
+      const items = await listAcks(req.db, { siteId: site.row.id });
+      json(res, { ok: true, items });
+    } catch (err) {
+      json(res, { error: err.message }, 500);
+    }
+  });
+
+  app.post('/api/ack', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canWriteTask(site.role)) return json(res, { error: 'forbidden' }, 403);
+    const sourceKind = String(req.body.sourceKind || req.body.source_kind || '').trim();
+    const sourceId = String(req.body.sourceId || req.body.source_id || '').trim();
+    if (!sourceKind || !sourceId) return json(res, { error: 'sourceKind and sourceId required' }, 400);
+    try {
+      const claimed = await claimAck(req.db, {
+        organizationId: site.row.organization_id,
+        siteId: site.row.id,
+        sourceKind,
+        sourceId,
+        snapshot: {
+          title: req.body.title || null,
+          url: req.body.url || null,
+          note: req.body.note || null,
+          query: req.body.query || null,
+          page: req.body.page || null,
+          category: req.body.category || null,
+          metricKey: req.body.metricKey || req.body.metric_key || null,
+          metricValue: req.body.metricValue != null ? req.body.metricValue : (req.body.metric_value != null ? req.body.metric_value : null),
+          warn: !!(req.body.warn),
+          sourceUrl: req.body.sourceUrl || req.body.source_url || null,
+          targetUrl: req.body.targetUrl || req.body.target_url || null,
+          expected: req.body.expected || null,
+        },
+        claimedBy: actor.email || actor.userId,
+      });
+      const verified = await verifyAck(req.db, claimed.id, { actorLabel: actor.email || 'ack-verify' });
+      json(res, { ok: true, ack: shapeAck(verified) });
+    } catch (err) {
+      json(res, { error: err.message }, err.status || 500);
+    }
+  });
+
+  app.delete('/api/ack', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canWriteTask(site.role)) return json(res, { error: 'forbidden' }, 403);
+    const sourceKind = String((req.body && (req.body.sourceKind || req.body.source_kind)) || req.query.sourceKind || '').trim();
+    const sourceId = String((req.body && (req.body.sourceId || req.body.source_id)) || req.query.sourceId || '').trim();
+    if (!sourceKind || !sourceId) return json(res, { error: 'sourceKind and sourceId required' }, 400);
+    try {
+      await unclaimAck(req.db, {
+        organizationId: site.row.organization_id,
+        siteId: site.row.id,
+        sourceKind,
+        sourceId,
+        actorLabel: actor.email || 'human-uncheck',
+      });
+      json(res, { ok: true });
+    } catch (err) {
+      json(res, { error: err.message }, err.status || 500);
+    }
+  });
+
+  app.get('/api/oauth/google/start', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canAdminOrg(site.role)) return json(res, { error: 'forbidden' }, 403);
+    if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET || !process.env.GOOGLE_REDIRECT_URI) {
+      return json(res, {
+        error: 'google_oauth_not_configured',
+        detail: 'Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI on your API host (callback must be https://YOUR_API_HOST/api/oauth/google/callback).',
+      }, 503);
+    }
+    const client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.GOOGLE_REDIRECT_URI);
+    const url = client.generateAuthUrl({
+      access_type: 'offline',
+      prompt: 'consent',
+      scope: [
+        'https://www.googleapis.com/auth/webmasters.readonly',
+        'https://www.googleapis.com/auth/analytics.readonly',
+      ],
+      state: JSON.stringify({ siteId: site.row.id, userId: actor.userId }),
+    });
+    // Browser nav links cannot send Bearer; UI requests ?format=json then redirects.
+    if (String(req.query.format || '') === 'json' || /application\/json/i.test(String(req.headers.accept || ''))) {
+      return json(res, { url });
+    }
+    res.redirect(url);
+  });
+
+  app.get('/api/oauth/google/callback', async (req, res) => {
+    const db = supabaseAdmin();
+    if (!db) return json(res, { error: 'database not configured' }, 503);
+    const client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.GOOGLE_REDIRECT_URI);
+    const { tokens } = await client.getToken(req.query.code);
+    if (!tokens.refresh_token) return json(res, { error: 'no refresh token' }, 400);
+    const state = JSON.parse(req.query.state || '{}');
+    const secretName = 'gsc-' + state.siteId;
+    const { data: site } = await db.from('sites').select('id, organization_id, domain').eq('id', state.siteId).single();
+    if (!site) return json(res, { error: 'site not found' }, 404);
+
+    // Prefer updating the vault row already pointed at by connections (avoids secrets_name_idx
+    // when 0005 upsert migration is not yet applied on Supabase).
+    let secretId = null;
+    let error = null;
+    const { data: existingConn } = await db
+      .from('connections')
+      .select('vault_secret_id')
+      .eq('site_id', site.id)
+      .eq('provider', 'gsc')
+      .maybeSingle();
+    if (existingConn?.vault_secret_id) {
+      const upd = await db.rpc('update_connection_secret', {
+        p_id: existingConn.vault_secret_id,
+        p_secret: tokens.refresh_token,
+      });
+      if (!upd.error) secretId = existingConn.vault_secret_id;
+    }
+    if (!secretId) {
+      ({ data: secretId, error } = await db.rpc('store_connection_secret', {
+        p_name: secretName,
+        p_secret: tokens.refresh_token,
+      }));
+    }
+    // Until 0005 upsert migration is applied on Supabase, create under a unique name
+    // and point connections.vault_secret_id at the new row so reconnect still works.
+    if (error && /duplicate key|secrets_name_idx/i.test(error.message || '')) {
+      ({ data: secretId, error } = await db.rpc('store_connection_secret', {
+        p_name: `${secretName}-${Date.now()}`,
+        p_secret: tokens.refresh_token,
+      }));
+    }
+    if (error) return json(res, { error: error.message }, 500);
+    client.setCredentials({ refresh_token: tokens.refresh_token });
+    // Prefer OAuth discovery for THIS site's domain. Env GSC_SITE_URL is bootstrap only when no match.
+    let gscProperty = null;
+    try {
+      const sc = google.searchconsole({ version: 'v1', auth: client });
+      const listed = await sc.sites.list();
+      const host = String(site.domain || '').replace(/^www\./, '').toLowerCase();
+      const entries = (listed.data.siteEntry || []).map((e) => e.siteUrl).filter(Boolean);
+      gscProperty = entries.find((u) => String(u).toLowerCase().includes(host))
+        || entries.find((u) => /sc-domain:/i.test(u) && String(u).toLowerCase().includes(host))
+        || (host ? `https://${host}/` : null)
+        || process.env.GSC_SITE_URL
+        || null;
+    } catch {
+      gscProperty = process.env.GSC_SITE_URL || (site.domain ? `https://${String(site.domain).replace(/^www\./, '')}/` : null);
+    }
+    // GA4: match by site domain display name — never force a global GA4_PROPERTY_ID onto every tenant.
+    let ga4Property = null;
+    try {
+      const admin = google.analyticsadmin({ version: 'v1beta', auth: client });
+      const summaries = await admin.accountSummaries.list({ pageSize: 200 });
+      const host = String(site.domain || '').replace(/^www\./, '').toLowerCase();
+      const hostRoot = host.split('.')[0];
+      const props = [];
+      for (const acct of summaries.data.accountSummaries || []) {
+        for (const p of acct.propertySummaries || []) {
+          if (p.property) props.push(p);
+        }
+      }
+      const match = props.find((p) => String(p.displayName || '').toLowerCase().includes(host))
+        || props.find((p) => hostRoot && String(p.displayName || '').toLowerCase().includes(hostRoot))
+        || (props.length === 1 ? props[0] : null);
+      if (match?.property) ga4Property = match.property;
+    } catch { /* keep null → error status below */ }
+    if (!ga4Property && process.env.GA4_PROPERTY_ID && process.env.ALLOW_GLOBAL_GA4 === '1') {
+      ga4Property = process.env.GA4_PROPERTY_ID;
+      if (!String(ga4Property).startsWith('properties/')) ga4Property = 'properties/' + ga4Property;
+    }
+    await db.from('connections').upsert({
+      organization_id: site.organization_id,
+      site_id: site.id,
+      provider: 'gsc',
+      status: 'connected',
+      vault_secret_id: secretId,
+      external_property_id: gscProperty,
+      last_error: null,
+    }, { onConflict: 'site_id,provider' });
+    await db.from('connections').upsert({
+      organization_id: site.organization_id,
+      site_id: site.id,
+      provider: 'ga4',
+      status: ga4Property ? 'connected' : 'error',
+      vault_secret_id: secretId,
+      external_property_id: ga4Property,
+      last_error: ga4Property ? null : 'No GA4 property matched this site domain. Set connections.external_property_id or ALLOW_GLOBAL_GA4=1 with GA4_PROPERTY_ID for single-tenant.',
+    }, { onConflict: 'site_id,provider' });
+    // Clarity stays per-site: only upsert if this site already has a clarity connection URL, or single-tenant bootstrap.
+    const { data: existingClarity } = await db
+      .from('connections')
+      .select('external_property_id')
+      .eq('site_id', site.id)
+      .eq('provider', 'clarity')
+      .maybeSingle();
+    const clarityUrl = (existingClarity && existingClarity.external_property_id)
+      || (process.env.ALLOW_GLOBAL_CLARITY === '1' ? process.env.CLARITY_URL : null)
+      || null;
+    if (clarityUrl) {
+      await db.from('connections').upsert({
+        organization_id: site.organization_id,
+        site_id: site.id,
+        provider: 'clarity',
+        status: 'connected',
+        external_property_id: clarityUrl,
+        last_error: null,
+      }, { onConflict: 'site_id,provider' });
+    }
+    res.redirect((process.env.PUBLIC_APP_URL || '/') + '?connected=1');
+  });
+
+  // Page Speed Insights: read endpoints (/api/psi/scores, /api/psi/issues)
+  app.use('/api', createPsiRouter({
+    send: json,
+    authorize: async (req, res) => {
+      const actor = await actorFrom(req, req.db);
+      if (!requireActor(actor, res)) return null;
+      const siteId = req.query.site_id || req.query.siteId || null;
+      const site = await resolveSite({ db: req.db, query: { siteId }, body: {} }, actor);
+      if (site.error) {
+        json(res, { error: site.error }, site.status);
+        return null;
+      }
+      return site.row;
+    },
+  }));
+
+  // PSI cron jobs. Monday weekly: POST /api/jobs/psi-weekly (scan then create Dev tasks).
+  // Body (optional): { "siteId": "<uuid>" } to limit to one site; default is every active site.
+  function psiOpts(req) {
+    const body = req.body || {};
+    const offset = Number(body.offset);
+    const limit = Number(body.limit);
+    return {
+      siteId: body.siteId || null,
+      offset: Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0,
+      limit: Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : null,
+    };
+  }
+  function psiJob(run) {
+    return async (req, res) => {
+      if (!cronOk(req)) return json(res, { error: 'forbidden' }, 403);
+      const db = supabaseAdmin();
+      if (!db) return json(res, { error: 'database not configured' }, 503);
+      req.setTimeout(0);
+      res.setTimeout(0);
+      try {
+        json(res, { ok: true, result: await run(db, psiOpts(req)) });
+      } catch (err) {
+        console.error('PSI job error:', err);
+        json(res, { error: err.message }, 500);
+      }
+    };
+  }
+  app.post('/api/jobs/psi-sync', psiJob((db, opts) => runPSISync(db, opts)));
+  app.post('/api/jobs/psi-tasks', psiJob((db, opts) => createPSITasks(db, opts)));
+  app.post('/api/jobs/psi-weekly', psiJob(async (db, opts) => {
+    const sync = await runPSISync(db, opts);
+    const tasks = await createPSITasks(db, opts);
+    return { sync, tasks };
+  }));
+
+  app.post('/api/jobs/sync', async (req, res) => {
+    if (!cronOk(req)) return json(res, { error: 'forbidden' }, 403);
+    const db = supabaseAdmin();
+    if (!db) return json(res, { error: 'database not configured' }, 503);
+    try {
+      json(res, await runDailySync(db));
+    } catch (err) {
+      json(res, { error: err.message }, 500);
+    }
+  });
+
+  // Claude Desktop / scheduler bridge: push the same latest.json body into Supabase overview.
+  // Auth: Authorization: Bearer <CRON_SECRET>  (same as other /api/jobs/*)
+  app.post('/api/jobs/import-overview', async (req, res) => {
+    if (!cronOk(req)) return json(res, { error: 'forbidden' }, 403);
+    const db = supabaseAdmin();
+    if (!db) return json(res, { error: 'database not configured' }, 503);
+    const doc = req.body && (req.body.document || req.body.latest || req.body);
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+      return json(res, { error: 'latest.json object required in body' }, 400);
+    }
+    try {
+      const siteId = (req.body && req.body.siteId) || process.env.DEFAULT_SITE_ID || null;
+      const orgId = (req.body && req.body.organizationId) || process.env.DEFAULT_ORG_ID || null;
+      if (!siteId || !orgId) {
+        return json(res, { error: 'siteId and organizationId required (or set DEFAULT_SITE_ID / DEFAULT_ORG_ID)' }, 400);
+      }
+      const updatedAt = doc.updatedAt || new Date().toISOString();
+      const { error } = await db.from('site_snapshots').upsert({
+        site_id: siteId,
+        kind: 'overview',
+        document: doc,
+        updated_at: updatedAt,
+      });
+      if (error) throw error;
+      const clarityUrl = (req.body && req.body.clarityUrl)
+        || (process.env.ALLOW_GLOBAL_CLARITY === '1' ? process.env.CLARITY_URL : null);
+      if (clarityUrl) {
+        await db.from('connections').upsert({
+          organization_id: orgId,
+          site_id: siteId,
+          provider: 'clarity',
+          status: 'connected',
+          external_property_id: clarityUrl,
+          last_sync_at: new Date().toISOString(),
+          last_error: null,
+        }, { onConflict: 'site_id,provider' });
+      }
+      json(res, { ok: true, siteId, updatedAt, gscClicks: doc.gsc && doc.gsc.current && doc.gsc.current.clicks, ga4Sessions: doc.ga4 && doc.ga4.totals && doc.ga4.totals.sessions });
+    } catch (err) {
+      json(res, { error: err.message }, 500);
+    }
+  });
+
+  app.post('/api/jobs/review', async (req, res) => {
+    if (!cronOk(req)) return json(res, { error: 'forbidden' }, 403);
+    const db = supabaseAdmin();
+    if (!db) return json(res, { error: 'database not configured' }, 503);
+    try {
+      json(res, await runWeeklyReview(db, (req.body && req.body.siteId) || null));
+    } catch (err) {
+      json(res, { error: err.message }, 500);
+    }
+  });
+
+  async function taskList(req, res) {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const { data } = await req.db.from('tasks').select('*').eq('organization_id', site.row.organization_id);
+    const tasks = (data || []).map(toTask);
+    const open = tasks.filter((t) => t.status !== 'done');
+    json(res, {
+      tasks,
+      summary: {
+        open: open.length,
+        openCritical: open.filter((t) => t.priority === 'critical').length,
+        overdue: open.filter((t) => t.dueDate && new Date(t.dueDate) < new Date()).length,
+      },
+    });
+  }
+
+  async function resolveSite(req, actor) {
+    const requested = req.query.siteId || req.query.site_id
+      || (req.body && (req.body.siteId || req.body.site_id))
+      || null;
+    let query = req.db.from('sites').select('id, organization_id, domain, name, organizations(status)');
+    if (requested) {
+      query = query.eq('id', requested);
+    } else if (actor.supportOrgId && actor.isPlatformAdmin) {
+      query = query.eq('organization_id', actor.supportOrgId);
+    } else if (actor.memberships && actor.memberships[0]) {
+      query = query.eq('organization_id', actor.memberships[0].organization_id);
+    } else if (!actor.isPlatformAdmin) {
+      return { error: 'no company', status: 403 };
+    } else {
+      // Platform admin with no membership / support org: pick first active site (fail closed if none).
+      query = query.order('created_at', { ascending: true });
+    }
+    const { data, error } = await query.limit(1).maybeSingle();
+    if (error) return { error: error.message, status: 500 };
+    if (!data) return { error: 'no site — create a company and site in Admin first', status: 404 };
+    const access = siteAccess(actor, data);
+    if (access.error) return access;
+    if (orgStatus(actor.memberships.find((m) => m.organization_id === data.organization_id)) === 'suspended' && actor.supportOrgId !== data.organization_id) {
+      return { error: 'company suspended', status: 403 };
+    }
+    return { row: data, role: access.role };
+  }
+
+  return app;
+}
+
+function cronOk(req) {
+  const secret = process.env.CRON_SECRET;
+  return secret && req.get('x-cron-secret') === secret;
+}
+
+function csv(value) {
+  return '"' + String(value == null ? '' : value).replace(/"/g, '""') + '"';
+}
+
+function toTask(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    details: row.details,
+    status: row.status,
+    priority: row.priority,
+    assignee: row.assignee,
+    team: row.team,
+    dueDate: row.due_date,
+    source: row.source,
+  };
+}
+
+function assembleOverview(site, days) {
+  const gsc = days.find((d) => d.source === 'gsc');
+  const ga4 = days.filter((d) => d.source === 'ga4');
+  return {
+    site: site.domain,
+    organizationId: site.organization_id || process.env.DEFAULT_ORG_ID || null,
+    siteId: site.id,
+    updatedAt: (gsc && gsc.day) || new Date().toISOString(),
+    gsc: gsc ? { current: gsc.payload, period: gsc.payload.period || null } : null,
+    ga4: {
+      totals: ga4[0] ? ga4[0].payload : null,
+      daily: ga4.map((d) => ({ date: d.day, sessions: d.payload.sessions })),
+    },
+  };
+}
+
+const port = Number(process.env.PORT || 8787);
+const startedDirectly = /index\.js$/i.test(process.argv[1] || '');
+if (startedDirectly) {
+  createApp()
+    .listen(port, '0.0.0.0', () => {
+      console.log('Growth Board API on ' + port);
+    })
+    .on('error', (err) => {
+      console.error('API listen failed:', err.message);
+      process.exit(1);
+    });
+}

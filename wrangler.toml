@@ -1,0 +1,15 @@
+# Cloudflare Pages — SEO Board UI
+# Deploy: npm run deploy:cf
+#
+# Fixes tracker KV:
+#   1) npx wrangler kv namespace create SEO_BOARD_FIXES
+#   2) paste the id below into [[kv_namespaces]] id =
+#   3) npm run deploy:cf
+
+name = "seo-board"
+compatibility_date = "2026-09-09"
+pages_build_output_dir = ".cf-pages"
+
+[[kv_namespaces]]
+binding = "FIXES"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

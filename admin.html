@@ -1,0 +1,78 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companies — SEO Board</title>
+<link rel="stylesheet" href="assets/site-nav.css">
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f5f6f8; }
+  main { max-width: 720px; margin: 32px auto; background: #fff; border: 1px solid #e2e5ea; border-radius: 12px; padding: 18px; }
+  form, ul { margin: 0; padding: 0; list-style: none; }
+  label { display: block; font-size: 12px; margin-top: 8px; }
+  input { width: 100%; box-sizing: border-box; padding: 8px; }
+  button { margin-top: 12px; background: #0e7a82; color: #fff; border: 0; padding: 8px 12px; border-radius: 8px; cursor: pointer; }
+  button.ghost { background: #fff; color: #12181f; border: 1px solid #e2e5ea; }
+  button.warn { background: #c23b3b; }
+  li { padding: 10px 0; border-bottom: 1px solid #eee; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between; }
+  .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Companies</h1>
+  <p>Platform superadmin. Create companies, invite the first admin, suspend or reactivate accounts.</p>
+  <ul id="list"></ul>
+  <form id="create">
+    <label>Company name<input name="name" required></label>
+    <label>Domain<input name="domain" required placeholder="yourdomain.com"></label>
+    <label>Admin email<input name="adminEmail" type="email" required placeholder="admin@yourdomain.com"></label>
+    <button type="submit">Create company</button>
+  </form>
+  <p id="msg"></p>
+</main>
+<script src="assets/site-nav.js"></script>
+<script src="assets/app-config.js"></script>
+<script src="assets/live-api.js"></script>
+<script>
+  const msg = document.getElementById('msg');
+  async function load() {
+    const res = await GbLive.request('/api/admin/companies');
+    const data = await res.json();
+    if (!res.ok) { msg.textContent = data.error || 'Could not load companies'; return; }
+    document.getElementById('list').innerHTML = (data.companies || []).map(function (c) {
+      var suspend = c.status === 'active'
+        ? '<button type="button" class="warn" data-id="' + c.id + '" data-status="suspended">Suspend</button>'
+        : '<button type="button" class="ghost" data-id="' + c.id + '" data-status="active">Reactivate</button>';
+      return '<li><span><strong>' + c.name + '</strong> · <span class="gb-site-domain">' + (c.slug || '') + '</span> · ' + c.status + '</span><span class="row-actions">' + suspend + '</span></li>';
+    }).join('');
+    document.querySelectorAll('#list button[data-status]').forEach(function (btn) {
+      btn.onclick = async function () {
+        msg.textContent = 'Updating…';
+        const r = await GbLive.request('/api/admin/companies/' + encodeURIComponent(btn.dataset.id) + '/suspend', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ status: btn.dataset.status }),
+        });
+        const body = await r.json();
+        msg.textContent = r.ok ? 'Status → ' + body.status : (body.error || 'Failed');
+        if (r.ok) load();
+      };
+    });
+  }
+  document.getElementById('create').onsubmit = async function (ev) {
+    ev.preventDefault();
+    const body = Object.fromEntries(new FormData(ev.target).entries());
+    const res = await GbLive.request('/api/admin/companies', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    msg.textContent = res.ok ? 'Created ' + data.organizationId + ' — invite sent' : (data.error || 'Failed');
+    if (res.ok) { ev.target.reset(); load(); }
+  };
+  load();
+</script>
+</body>
+</html>

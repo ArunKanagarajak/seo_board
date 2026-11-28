@@ -1,0 +1,25 @@
+{
+  "name": "seo-board",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Multi-tenant SEO Board — companies connect GSC, GA4, and Clarity; Addressed claims verify live before Verified.",
+  "scripts": {
+    "fetch-data": "node scripts/fetch-data.mjs",
+    "deploy:cf": "node scripts/deploy-cloudflare.mjs",
+    "import:gsc-issues": "python scripts/import-gsc-issues.py",
+    "import:product": "node scripts/import-product.mjs",
+    "start": "node server/src/index.js",
+    "api": "node server/src/index.js",
+    "psi:weekly": "node scripts/psi-weekly.mjs",
+    "test:product": "node --test server/test/scope.test.mjs server/test/psi.test.mjs server/test/jobs-model.test.mjs server/test/team-auth.test.mjs server/test/ack.test.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "express": "^5.1.0",
+    "googleapis": "^140.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

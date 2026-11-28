@@ -1,0 +1,29 @@
+{
+  "updatedAt": "2026-11-28T00:00:00.000Z",
+  "source": "demo",
+  "totals": { "all": 2, "byMarket": { "global": 2 } },
+  "issues": [
+    {
+      "id": "demo-404-1",
+      "category": "404",
+      "categoryLabel": "404 Errors",
+      "url": "https://example.com/old-page/",
+      "action": "301 redirect to the current canonical URL.",
+      "priority": "high",
+      "status": "open",
+      "market": "global",
+      "source": "demo"
+    },
+    {
+      "id": "demo-404-2",
+      "category": "404",
+      "categoryLabel": "404 Errors",
+      "url": "https://example.com/missing-guide/",
+      "action": "Restore the page or redirect to the closest live guide.",
+      "priority": "medium",
+      "status": "open",
+      "market": "global",
+      "source": "demo"
+    }
+  ]
+}

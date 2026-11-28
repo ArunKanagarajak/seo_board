@@ -1,0 +1,22 @@
+{
+  "site": "example.com",
+  "updatedAt": "2026-11-28T00:00:00.000Z",
+  "gsc": {
+    "period": { "start": "2026-10-31", "end": "2026-11-27" },
+    "current": { "clicks": 120, "impressions": 8400, "ctr": 0.0143, "position": 18.4 },
+    "previous": { "clicks": 110, "impressions": 7900, "ctr": 0.0139, "position": 19.1 }
+  },
+  "ga4": {
+    "totals": { "sessions": 980, "activeUsers": 740, "engagementRate": 0.52 },
+    "channels": [
+      { "channel": "Organic Search", "sessions": 520 },
+      { "channel": "Direct", "sessions": 210 },
+      { "channel": "Referral", "sessions": 140 }
+    ]
+  },
+  "clarity": {
+    "status": "ok",
+    "note": "Connect a per-site Clarity export URL after onboarding."
+  },
+  "note": "Demo fixture only. Replace via sync / import-overview after connecting Google for your site."
+}
