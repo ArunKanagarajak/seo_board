@@ -1024,13 +1024,17 @@
       overview.then(function (live) {
         if (live) return live;
         if (window.GbLive && GbLive.allowsDemoFallback && !GbLive.allowsDemoFallback()) {
-          return { site: '', updatedAt: null, gsc: null, ga4: null };
+          return { site: '', updatedAt: null, gsc: null, ga4: null, _emptyProduct: true };
         }
         return fetch('data/latest.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : { site: '', gsc: null, ga4: null }; });
       }),
-      ((window.GbLive && window.GbLive.base()) ? window.GbLive.tasks() : fetch('/api/tasks', { cache: 'no-store' }).then(function(r){ return r.ok ? r.json() : null; })).catch(function(){ return null; })
+      ((window.GbLive && window.GbLive.base()) ? window.GbLive.tasks() : Promise.resolve(null)).catch(function(){ return null; })
         .then(function(api){
           if(api && api.summary) return api.summary;
+          if (window.GbLive && GbLive.allowsDemoFallback && !GbLive.allowsDemoFallback()) {
+            return { openCritical: 0, overdue: 0 };
+          }
+          if (window.GbLive && GbLive.base()) return { openCritical: 0, overdue: 0 };
           return fetch('data/tasks.json', { cache: 'no-store' }).then(function(r){ return r.json(); }).then(function(seed){
             var tasks = seed.tasks || [];
             var open = tasks.filter(function(t){ return t.status !== 'done'; });
@@ -1041,9 +1045,20 @@
           }).catch(function(){ return null; });
         })
     ]).then(function(parts){
-      var data = parts[1];
+      var data = parts[1] || { site: '', gsc: null, ga4: null };
       var taskSummary = parts[2];
       var taskKey = taskSummary ? (taskSummary.openCritical + ':' + taskSummary.overdue) : '';
+      var banner = document.getElementById('gb-product-empty');
+      if (data._emptyProduct || (window.GbLive && GbLive.base() && !data.gsc && !data.ga4)) {
+        if (!banner) {
+          banner = document.createElement('div');
+          banner.id = 'gb-product-empty';
+          banner.style.cssText = 'margin:0 0 16px;padding:12px 14px;border-radius:12px;border:1px solid #cfe8eb;background:#eef8f9;color:#075258;font-size:13px;font-weight:600';
+          banner.innerHTML = 'No live company metrics yet. Create a company in Admin, Connect Google in the nav, then run sync — or open <a href="onboarding.html">Onboarding</a>.';
+          var wrap = document.querySelector('.wrap');
+          if (wrap) wrap.insertBefore(banner, wrap.firstChild.nextSibling || wrap.firstChild);
+        }
+      } else if (banner) banner.remove();
       if(data.updatedAt !== lastUpdatedAt || taskKey !== lastTaskKey){
         lastUpdatedAt = data.updatedAt;
         lastTaskKey = taskKey;

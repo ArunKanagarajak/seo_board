@@ -301,7 +301,7 @@ export function createApp() {
     const email = String((req.body && req.body.email) || '').trim();
     const role = String((req.body && req.body.role) || 'seo').trim();
     if (!email || !email.includes('@')) return json(res, { error: 'valid email required' }, 400);
-    if (!['admin', 'seo', 'dev', 'marketing'].includes(role)) {
+    if (!['admin', 'seo', 'dev', 'viewer', 'marketing'].includes(role)) {
       return json(res, { error: 'invalid role' }, 400);
     }
     const invited = await req.db.auth.admin.inviteUserByEmail(email);
