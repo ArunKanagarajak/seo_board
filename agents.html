@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agents — SEO Board</title>
+<link rel="stylesheet" href="assets/site-nav.css">
+<style>
+  body { margin: 0; background: #f5f6f8; font-family: system-ui, sans-serif; color: #12181f; }
+  main { max-width: 920px; margin: 24px auto 48px; padding: 0 16px; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  .lede { color: #4b5563; font-size: 14px; margin: 0 0 18px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; align-items: end; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; }
+  select, button { padding: 8px 12px; border-radius: 8px; border: 1px solid #e2e5ea; font: inherit; }
+  button { background: #0e7a82; color: #fff; border: 0; font-weight: 700; cursor: pointer; }
+  button.ghost { background: #fff; color: #12181f; border: 1px solid #e2e5ea; }
+  .panel { background: #fff; border: 1px solid #e2e5ea; border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+  .panel h2 { margin: 0 0 10px; font-size: 15px; }
+  pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 360px; overflow: auto; }
+  .shot { max-width: 100%; border-radius: 8px; border: 1px solid #e2e5ea; }
+  .muted { color: #6b7280; font-size: 12px; }
+  .approvals li { list-style: none; padding: 8px 0; border-bottom: 1px solid #eee; display: flex; gap: 8px; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+  .approvals ul { margin: 0; padding: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Agent control room</h1>
+  <p class="lede">Run autonomous SEO waves: sense issues, create tasks, live-check the site. Outreach drafts always need approval before send.</p>
+
+  <div class="row">
+    <label>Wave
+      <select id="wave">
+        <option value="seo-daily">seo-daily (sync + review + tasks + computer + verify)</option>
+        <option value="audit-full">audit-full</option>
+        <option value="psi">psi only</option>
+        <option value="outreach-draft">outreach-draft (approval required)</option>
+      </select>
+    </label>
+    <button type="button" id="run">Run wave</button>
+    <button type="button" class="ghost" id="refresh">Refresh</button>
+  </div>
+  <p id="msg" class="muted"></p>
+
+  <div class="panel">
+    <h2>Computer</h2>
+    <p id="comp-status" class="muted">No session yet.</p>
+    <img id="shot" class="shot" alt="Last agent screenshot" hidden>
+  </div>
+
+  <div class="panel approvals">
+    <h2>Pending approvals</h2>
+    <ul id="approvals"></ul>
+  </div>
+
+  <div class="panel">
+    <h2>Recent runs</h2>
+    <pre id="runs">Loading…</pre>
+  </div>
+</main>
+<script src="assets/site-nav.js"></script>
+<script src="assets/app-config.js"></script>
+<script src="assets/live-api.js"></script>
+<script>
+(function () {
+  var msg = document.getElementById('msg');
+  var runsEl = document.getElementById('runs');
+  var approvalsEl = document.getElementById('approvals');
+  var compStatus = document.getElementById('comp-status');
+  var shot = document.getElementById('shot');
+  var siteId = '';
+
+  function setMsg(t) { msg.textContent = t || ''; }
+
+  async function ensureSite() {
+    if (!window.GbLive || !GbLive.base()) throw new Error('API not configured — set GB_API_BASE');
+    var data = await GbLive.listSites();
+    var sites = (data && data.sites) || [];
+    siteId = (GbLive.activeSiteId && GbLive.activeSiteId()) || (sites[0] && sites[0].id) || '';
+    if (siteId && GbLive.setActiveSiteId) GbLive.setActiveSiteId(siteId);
+    if (!siteId) throw new Error('No site — create a company in Admin first');
+    return siteId;
+  }
+
+  async function loadRuns() {
+    await ensureSite();
+    var res = await GbLive.request('/api/agents/runs?siteId=' + encodeURIComponent(siteId));
+    var body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'runs failed');
+    runsEl.textContent = JSON.stringify(body.runs || [], null, 2);
+  }
+
+  async function loadComputer() {
+    await ensureSite();
+    var res = await GbLive.request('/api/agents/computer/' + encodeURIComponent(siteId) + '/status');
+    var body = await res.json();
+    if (!res.ok) { compStatus.textContent = body.error || 'computer unavailable'; return; }
+    var s = body.status || {};
+    compStatus.textContent = (s.reason || (s.ready ? 'ready' : 'idle')) +
+      (s.takeover ? ' — LOGIN TAKEOVER NEEDED' : '') +
+      (s.finalUrl ? ' · ' + s.finalUrl : '') +
+      (s.title ? ' · ' + s.title : '');
+    var shotRes = await GbLive.request('/api/agents/computer/' + encodeURIComponent(siteId) + '/screenshot');
+    if (shotRes.ok) {
+      var shotBody = await shotRes.json();
+      shot.src = 'data:image/png;base64,' + shotBody.base64;
+      shot.hidden = false;
+    } else {
+      shot.hidden = true;
+    }
+  }
+
+  async function loadApprovals() {
+    await ensureSite();
+    var res = await GbLive.request('/api/agents/approvals?siteId=' + encodeURIComponent(siteId));
+    var body = await res.json();
+    if (!res.ok) { approvalsEl.innerHTML = '<li class="muted">' + (body.error || 'forbidden') + '</li>'; return; }
+    var list = (body.approvals || []).filter(function (a) { return a.status === 'pending'; });
+    if (!list.length) { approvalsEl.innerHTML = '<li class="muted">No pending approvals</li>'; return; }
+    approvalsEl.innerHTML = list.map(function (a) {
+      return '<li><span><strong>' + a.kind + '</strong> · ' + a.id.slice(0, 8) + '</span>' +
+        '<span><button type="button" data-id="' + a.id + '" data-status="approved">Approve</button> ' +
+        '<button type="button" class="ghost" data-id="' + a.id + '" data-status="rejected">Reject</button></span></li>';
+    }).join('');
+    approvalsEl.querySelectorAll('button[data-id]').forEach(function (btn) {
+      btn.onclick = async function () {
+        var r = await GbLive.request('/api/agents/approvals/' + encodeURIComponent(btn.dataset.id) + '/decide?siteId=' + encodeURIComponent(siteId), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ status: btn.dataset.status }),
+        });
+        var b = await r.json();
+        setMsg(r.ok ? ('Approval ' + b.approval.status) : (b.error || 'failed'));
+        loadApprovals();
+      };
+    });
+  }
+
+  async function refresh() {
+    setMsg('Refreshing…');
+    try {
+      await loadRuns();
+      await loadComputer();
+      await loadApprovals();
+      setMsg('Up to date');
+    } catch (e) {
+      setMsg(e.message || String(e));
+    }
+  }
+
+  document.getElementById('refresh').onclick = refresh;
+  document.getElementById('run').onclick = async function () {
+    try {
+      await ensureSite();
+      var wave = document.getElementById('wave').value;
+      setMsg('Running ' + wave + '…');
+      var res = await GbLive.request('/api/agents/run', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ siteId: siteId, wave: wave }),
+      });
+      var body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'run failed');
+      setMsg('Wave finished in ' + (body.ms || '?') + 'ms · tasks created: ' +
+        (((body.steps || []).find(function (s) { return s.name === 'director'; }) || {}).created || []).length);
+      runsEl.textContent = JSON.stringify(body, null, 2);
+      await loadComputer();
+      await loadApprovals();
+    } catch (e) {
+      setMsg(e.message || String(e));
+    }
+  };
+
+  refresh();
+})();
+</script>
+</body>
+</html>

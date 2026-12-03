@@ -2,7 +2,7 @@
 
 **Full product reference:** [PRODUCT.md](PRODUCT.md) (architecture, tenancy, credentials, onboarding, APIs, deploy).
 
-Multi-tenant SEO operations board. Each company gets an organization, one or more sites, and connects **Google Search Console**, **GA4**, and optionally **Clarity**. Humans tick **Addressed** when they believe a fix is live; the API verifies with connected tools (+ Anthropic) before **Verified**. Failed claims uncheck automatically.
+Multi-tenant SEO operations board with **autonomous agents** that audit a connected site, create Team Tasks from findings, and optionally browse the live site for proof. Each company gets an organization, one or more sites, and connects **Google Search Console**, **GA4**, and optionally **Clarity**. Humans tick **Addressed** when they believe a fix is live; the API verifies with connected tools (+ Anthropic) before **Verified**. Failed claims uncheck automatically. Open **Agents** (`agents.html`) to run `seo-daily` / PSI / outreach-draft waves.
 
 ## Stack
 

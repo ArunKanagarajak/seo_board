@@ -81,6 +81,7 @@ const staticFiles = [
   ['login.html', 'login.html'],
   ['admin.html', 'admin.html'],
   ['onboarding.html', 'onboarding.html'],
+  ['agents.html', 'agents.html'],
   ['ask.html', 'ask.html'],
   ['psi.html', 'psi.html'],
   ['assets/rts-report.css', 'assets/rts-report.css'],

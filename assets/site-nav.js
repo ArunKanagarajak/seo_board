@@ -21,6 +21,7 @@
     { key: 'seo-work', href: 'seo-work.html', label: 'SEO Work', ico: icon('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>') },
     { key: 'ops', href: 'ops.html', label: 'SEO Ops', ico: icon('<circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>') },
     { key: 'ask', href: 'ask.html', label: 'Ask', ico: icon('<path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/>') },
+    { key: 'agents', href: 'agents.html', label: 'Agents', ico: icon('<path d="M12 2a4 4 0 0 1 4 4v1h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h2V6a4 4 0 0 1 4-4z"/><circle cx="9" cy="13" r="1"/><circle cx="15" cy="13" r="1"/>') },
   ];
 
   function pageLeaf() {

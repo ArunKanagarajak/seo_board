@@ -31,6 +31,13 @@ import {
   teamUserId,
   verifyTeamToken,
 } from './team-auth.js';
+import {
+  runWave,
+  listRuns,
+  getComputerStatus,
+  getScreenshotBase64,
+  policySummary,
+} from './agents/orchestrator.js';
 
 const envFile = join(dirname(fileURLToPath(import.meta.url)), '..', '.env');
 if (existsSync(envFile)) {
@@ -757,6 +764,132 @@ export function createApp() {
   }));
 
   // PSI cron jobs. Monday weekly: POST /api/jobs/psi-weekly (scan then create Dev tasks).
+  // Autonomous agents control plane (seo-daily / audit-full / psi / outreach-draft)
+  app.get('/api/agents/policy', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    json(res, policySummary());
+  });
+
+  app.get('/api/agents/runs', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const runs = await listRuns(req.db, {
+      organizationId: site.row.organization_id,
+      siteId: site.row.id,
+      limit: Number(req.query.limit) || 30,
+    });
+    json(res, { runs });
+  });
+
+  app.get('/api/agents/computer/:siteId/status', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(
+      { db: req.db, query: { siteId: req.params.siteId }, body: {} },
+      actor
+    );
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const status = getComputerStatus(site.row.id);
+    json(res, { status, domain: site.row.domain });
+  });
+
+  app.get('/api/agents/computer/:siteId/screenshot', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(
+      { db: req.db, query: { siteId: req.params.siteId }, body: {} },
+      actor
+    );
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const b64 = getScreenshotBase64(site.row.id);
+    if (!b64) return json(res, { error: 'no screenshot yet' }, 404);
+    json(res, { siteId: site.row.id, mime: 'image/png', base64: b64 });
+  });
+
+  app.get('/api/agents/approvals', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canAdminOrg(site.role) && !actor.isPlatformAdmin) {
+      return json(res, { error: 'forbidden' }, 403);
+    }
+    const { data, error } = await req.db
+      .from('agent_approvals')
+      .select('id, kind, status, payload, created_by, created_at, decided_at')
+      .eq('organization_id', site.row.organization_id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+    if (error) return json(res, { error: error.message }, 500);
+    json(res, { approvals: data || [] });
+  });
+
+  app.post('/api/agents/approvals/:id/decide', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canAdminOrg(site.role) && !actor.isPlatformAdmin) {
+      return json(res, { error: 'forbidden' }, 403);
+    }
+    const status = req.body && req.body.status === 'approved' ? 'approved' : 'rejected';
+    const { data, error } = await req.db
+      .from('agent_approvals')
+      .update({
+        status,
+        decided_by: actor.email || actor.userId,
+        decided_at: new Date().toISOString(),
+      })
+      .eq('id', req.params.id)
+      .eq('organization_id', site.row.organization_id)
+      .select('id, kind, status')
+      .maybeSingle();
+    if (error) return json(res, { error: error.message }, 500);
+    if (!data) return json(res, { error: 'not found' }, 404);
+    json(res, { ok: true, approval: data });
+  });
+
+  app.post('/api/agents/run', async (req, res) => {
+    const cron = cronOk(req);
+    let actor = null;
+    if (!cron) {
+      actor = await actorFrom(req, req.db);
+      if (!requireActor(actor, res)) return;
+    }
+    const db = cron ? supabaseAdmin() : req.db;
+    if (!db) return json(res, { error: 'database not configured' }, 503);
+    const wave = String((req.body && req.body.wave) || 'seo-daily');
+    const allowed = new Set(['seo-daily', 'audit-full', 'psi', 'outreach-draft']);
+    if (!allowed.has(wave)) return json(res, { error: 'invalid wave' }, 400);
+
+    let siteId = (req.body && (req.body.siteId || req.body.site_id)) || null;
+    if (!cron) {
+      const site = await resolveSite(req, actor);
+      if (site.error) return json(res, { error: site.error }, site.status);
+      if (!canWriteTask(site.role) && !actor.isPlatformAdmin) {
+        return json(res, { error: 'forbidden' }, 403);
+      }
+      siteId = siteId || site.row.id;
+    }
+    if (!siteId) return json(res, { error: 'siteId required' }, 400);
+
+    req.setTimeout(0);
+    res.setTimeout(0);
+    try {
+      const out = await runWave(db, {
+        siteId,
+        wave,
+        actor: cron ? 'cron' : (actor.email || actor.userId || 'user'),
+      });
+      json(res, out);
+    } catch (err) {
+      json(res, { error: err.message }, 500);
+    }
+  });
+
   // Body (optional): { "siteId": "<uuid>" } to limit to one site; default is every active site.
   function psiOpts(req) {
     const body = req.body || {};

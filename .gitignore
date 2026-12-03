@@ -16,6 +16,8 @@ server/.env
 client_secret*.json
 *.apps.googleusercontent.com.json
 server/tmp-*.mjs
+server/data/computers/
 qp.tsv
 !server/.env.example
+.claude-tmp/
 

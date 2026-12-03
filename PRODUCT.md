@@ -338,6 +338,25 @@ Local default: `apiBase` → `http://localhost:8787` when hostname is localhost.
 - `POST /api/jobs/import-overview` — push `latest.json` body + `siteId` / `organizationId`
 - `POST /api/jobs/psi-sync`, `psi-tasks`, `psi-weekly`
 
+**Autonomous agents** (Bearer admin/seo or `x-cron-secret`)
+
+- `POST /api/agents/run` — body `{ siteId, wave }` where `wave` is `seo-daily` | `audit-full` | `psi` | `outreach-draft`
+- `GET /api/agents/runs?siteId=` — recent `agent_runs`
+- `GET /api/agents/policy` — approval gates summary
+- `GET /api/agents/computer/:siteId/status` + `/screenshot` — Playwright computer session
+- `GET /api/agents/approvals` · `POST /api/agents/approvals/:id/decide` — outreach / browser login gates
+
+UI: [`agents.html`](agents.html) control room (nav **Agents**). Migration: `supabase/migrations/0006_agents.sql` (`agent_memories`, `agent_jobs`, `agent_approvals`). Runtime: `server/src/agents/` (orchestrator + roles + policy + Playwright computer).
+
+**Wave behavior (Phase 1–3 in-repo)**
+
+1. **seo-daily** — recon → optional sync/weekly review → analyst candidates → idempotent Team Tasks (director) → PSI task creation when key present → Playwright home audit → sample verify
+2. **psi** — PSI sense + task creation only
+3. **audit-full** — same as seo-daily with full computer + verify emphasis
+4. **outreach-draft** — stores draft + `agent_approvals` row; **never sends** without human approve (and send remains out of band)
+
+Addressed → Verified remains the source of truth for “fixed.” Website-repo PR fixer is optional Phase 3 and never force-merges.
+
 ---
 
 ## 10. Data layout (`data/`)
@@ -394,6 +413,8 @@ npm run test:product
 - Embedding customer Google client secrets in the UI
 - Storing production customer dumps in the public product git repo
 - Automatic merge/deploy of customer website code (PSI fix agents may open PRs in **their** site repo when configured separately)
+- Unattended LinkedIn / email sends (agents may **draft** only; approval required)
+- Vendoring third-party “computer use” agent frameworks into this repo
 
 ---
 
@@ -403,6 +424,7 @@ npm run test:product
 2. **One API** serves many companies; isolation is **org/site** + RLS + handler checks.
 3. **Connect Google** per site is the main onboarding gate for live metrics.
 4. **Addressed** is a claim; **Verified** requires live evidence (or hard pass rules).
-5. Change behavior that affects customers → update [PRODUCT-RULEBOOK.md](PRODUCT-RULEBOOK.md) in the same PR.
+5. **Agents** audit → create tasks → optional browser proof; humans approve outreach and tick Addressed.
+6. Change behavior that affects customers → update [PRODUCT-RULEBOOK.md](PRODUCT-RULEBOOK.md) in the same PR.
 
 For day-to-day commands and a shorter setup list, see [README.md](README.md).
