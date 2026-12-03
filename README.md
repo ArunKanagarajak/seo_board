@@ -106,49 +106,93 @@ Navigation is injected by `assets/site-nav.js`. Active site comes from the live 
 
 ---
 
-## Department agents (the pool)
+## Agents inventory (exact counts)
 
-All live under `server/src/agents/`. One **orchestrator** runs a wave; each **role** is a specialist.
+| Count | What |
+|------:|------|
+| **19** | Named department agents in the pool (`DEPARTMENT_ROLES` in `server/src/agents/orchestrator.js`) |
+| **+1** | **Orchestrator** — boss that runs a wave, logs jobs/runs, fans out specialists |
+| **7** | Runnable **waves** (modes that call different mixes of agents) |
+| **Extra steps** | Sync, weekly review, verify — board jobs the orchestrator calls (not separate named agents) |
 
-| Agent | What it does |
-|-------|----------------|
-| **Orchestrator** | Runs the wave, logs `agent_jobs` / `agent_runs`, records last wave on site settings |
-| **Recon** | Are GSC/GA4/Clarity connected? How many open issues/tasks? |
-| **Sync + weekly review** | Pulls fresh GSC/GA4/Clarity; refreshes issue reviews (existing jobs) |
-| **Crawler** | Sample BFS crawl (respects crawl_limit): status, title/meta/H1, noindex, JSON-LD hints, robots/sitemap sniff → writes `issues` |
-| **Technical** | Triages indexability / robots / 4xx–5xx style issues |
-| **On-page** | Titles, meta descriptions, H1 problems |
-| **Schema** | Missing JSON-LD style findings |
-| **Links** | Broken URLs + internal-link opportunities from GSC pages |
-| **Content** | Content refresh opportunities from GSC queries (position/impressions gates) |
-| **Local / geo** | Geo review issues when an ops snapshot exists |
-| **Rank watch** | Stores top pages/queries from GSC (measured only) |
-| **PSI / CWV** | PageSpeed sync + Dev tasks when PSI key exists |
-| **Analyst** | Ranks open high-priority issues for tasking |
-| **Brief writer** | Fix briefs on high-priority issues (template or Anthropic) |
-| **Director** | Idempotent Team Tasks (no duplicate open title); respects autonomy ≥ `task` |
-| **Fixer PR** | Autonomy ≥ `pr` + repo URL: records PR proposal / approval gate (never merges) |
-| **Fixer CMS** | Autonomy = `ship` + approval: posts reversible webhook payload (Applied ≠ Verified) |
-| **QC / verify** | Independent live HTTP sample probes; pending Addressed count |
-| **Computer** | Playwright Chromium per site; homepage screenshot; login-wall takeover flag |
-| **Reporter** | Executive synthesis into `agent_memories` |
-| **Outreach** | Draft message only; always approval before any send path |
+**Company line:** *19 specialist agents + 1 orchestrator + 7 run modes.*
 
-### Waves you can run
+Code lives under `server/src/agents/` (roles, policy, keys, settings, Playwright computer).
 
-| Wave | When to use |
-|------|-------------|
-| **`dept-daily`** | Main weekday department loop (default for cron) |
-| **`seo-daily`** | Compatible ops loop (same family) |
+### Agents vs Claude / other LLMs (read this)
+
+| | **SEO Board agent** | **LLM (Claude via Anthropic, etc.)** |
+|--|---------------------|--------------------------------------|
+| **What it is** | A **job role** with tools and rules inside this product | A **language model API** (brain for text / judgment) |
+| **Examples** | Crawler, Director, PSI, Computer | Claude Sonnet / Opus when `ANTHROPIC_API_KEY` is set |
+| **How it works** | Runs **our code**: crawl, DB writes, tasks, HTTP checks, screenshots | Reads a prompt and returns text |
+| **Required to run the board?** | Yes — agents *are* the product loop | **No** for most of the loop; **optional upgrade** for writing/asking/judging |
+
+**Most of the 19 agents do not need Claude.** They use Google data, crawl/fetch, PageSpeed API, Playwright, and the database.
+
+**Claude (Anthropic) is used when a key exists for:**
+
+| Surface | Uses Claude? | If no Anthropic key |
+|---------|--------------|---------------------|
+| **Brief writer** agent | Yes (nicer fix briefs) | Template briefs still written |
+| **Ask** (`ask.html`) | Yes | Ask is weak / unavailable without a model key |
+| **Addressed → Verified** | Optional narration / judgment on live evidence | Hard pass/fail rules still apply from live probes |
+| Crawler, director, PSI, computer, verify, rank-watch, etc. | **No** | Run normally |
+
+**Other clouds/APIs that are not LLMs:** Google (GSC/GA4 OAuth), PageSpeed Insights key, GitHub token (PR proposals), CMS webhook (ship mode), Supabase, Cloudflare Pages, Render. Those are **data / host / ship tools**, not chat models.
+
+You can paste Anthropic in **Agents → Org API keys** (vault) or set `ANTHROPIC_API_KEY` on the API host. Model pin: `ANTHROPIC_MODEL` (default `auto`).
+
+### What each of the 19 agents does
+
+| # | Agent | What it does specifically |
+|---|-------|---------------------------|
+| 1 | **recon** | Checks if GSC/GA4/Clarity are connected; counts open issues/tasks |
+| 2 | **crawler** | Sample crawl of the site (crawl_limit); finds status/title/meta/H1/noindex/schema/robots/sitemap problems → writes `issues` |
+| 3 | **technical** | Triages indexability / robots / server-error style open issues |
+| 4 | **onpage** | Groups missing/weak titles, meta descriptions, H1 issues |
+| 5 | **schema** | Reviews missing JSON-LD style findings |
+| 6 | **links** | Broken URL issues + internal-link opportunities from GSC pages |
+| 7 | **content** | Content refresh opportunities from GSC queries (impressions/position gates) |
+| 8 | **local-geo** | Geo/local review issues when an ops snapshot exists |
+| 9 | **rank-watch** | Saves top pages/queries from GSC (**measured**, not “we made you #1”) |
+| 10 | **psi** | PageSpeed sync + Dev tasks when PSI key exists (org vault or host env) |
+| 11 | **analyst** | Ranks open high-priority issues for tasking |
+| 12 | **brief-writer** | Writes fix briefs (Claude if keyed, else template) |
+| 13 | **director** | Creates idempotent Team Tasks when autonomy ≥ `task` |
+| 14 | **fixer-pr** | PR proposals when autonomy ≥ `pr` + repo URL + approval rules (**never merges**) |
+| 15 | **fixer-cms** | CMS webhook payload when autonomy = `ship` + approval (**Applied ≠ Verified**) |
+| 16 | **qc-verify** | Independent live HTTP re-checks; notes pending Addressed claims |
+| 17 | **computer** | Playwright browser: homepage screenshot, login-wall takeover flag |
+| 18 | **reporter** | Executive summary into `agent_memories` (feeds “report” style memory) |
+| 19 | **outreach** | Outreach **draft only**; always needs human approval before any send |
+
+**Orchestrator (+1):** starts the wave, logs every step, updates last-wave on site settings.
+
+**Also called inside many waves (jobs, not in the 19):** daily **sync**, **weekly review**, live **verify** sample.
+
+### How this shows up in the Intelligence Report / board
+
+- Agents **do not invent** report metrics. They fill **issues**, **tasks**, **memories**, and PSI rows from live connectors.  
+- **reporter** writes an executive synthesis into agent memory after a wave (open issue/task counts + departments touched).  
+- Humans still use **`report.html`** as the Intelligence Report surface; Ask can answer from **stored** board data when Claude is configured.  
+- Rank and traffic numbers on the board come from **GSC/GA4 sync**, not from the LLM.
+
+### Waves (7 run modes)
+
+| Wave | What it runs |
+|------|----------------|
+| **`dept-daily`** | Full department fan-out: crawl + specialists + briefs + tasks + PSI + computer + prove + **reporter** |
+| **`seo-daily`** | Same family ops loop (compat) |
 | **`audit-full`** | Heavier QC + fix proposals after sense |
 | **`fix-wave`** | PR/CMS proposals + QC only |
-| **`rank-weekly`** | Sync + rank-watch + report |
-| **`psi`** | PageSpeed only |
+| **`rank-weekly`** | Sync + rank-watch + **reporter** |
+| **`psi`** | PageSpeed agent only |
 | **`outreach-draft`** | Outreach draft + approval row |
 
-UI: Agents → choose wave → **Run wave**.  
-API: `POST /api/agents/run` with Bearer (admin/seo) or `x-cron-secret`.  
-Schedule: set `schedule_enabled` on the site, then cron `POST /api/jobs/agent-daily`.
+UI: **Agents** → choose wave → **Run wave**.  
+API: `POST /api/agents/run` (Bearer admin/seo or `x-cron-secret`).  
+Schedule: site `schedule_enabled` + cron `POST /api/jobs/agent-daily`.
 
 ---
 

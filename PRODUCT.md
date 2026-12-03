@@ -350,7 +350,9 @@ UI: [`agents.html`](agents.html). Migrations: `0006_agents.sql`, `0007_agent_dep
 
 **Autonomy:** `off` → `suggest` (default) → `task` → `pr` → `ship`. Company pitch: [docs/COMPANY-PITCH.md](docs/COMPANY-PITCH.md).
 
-Addressed → Verified remains the source of truth for “fixed.” PRs never force-merge; CMS Applied ≠ Verified.
+**Inventory:** **19** department agents + **1** orchestrator + **7** waves. Most agents are tool/DB/Google/PSI/Playwright — they do **not** require Claude. Anthropic (`ANTHROPIC_API_KEY` or org vault) upgrades **brief-writer**, **Ask**, and optional verify narration. Full role table and LLM split: [README.md](README.md#agents-inventory-exact-counts).
+
+Addressed → Verified remains the source of truth for “fixed.” PRs never force-merge; CMS Applied ≠ Verified. Reporter memory does not invent GSC/GA4 metrics for Intelligence Report.
 
 ---
 

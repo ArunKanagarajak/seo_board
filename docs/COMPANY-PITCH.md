@@ -41,7 +41,23 @@ Sensitive acts (outreach, destructive, sitewide indexing, browser login) **alway
 
 ---
 
-## Department agents (the pool)
+## Agents count (exact)
+
+- **19** named department agents  
+- **+1** orchestrator (runs the wave and logs every step)  
+- **7** waves: `dept-daily` (main), `seo-daily`, `audit-full`, `fix-wave`, `rank-weekly`, `psi`, `outreach-draft`
+
+### Agents vs Claude / LLMs
+
+| | Agents | Claude / LLM |
+|--|--------|--------------|
+| Meaning | Job roles in SEO Board (crawl, task, prove…) | Optional language brain (Anthropic API) |
+| Need it to run? | Yes — this *is* the product | No for most agents |
+| Used for | Tools + database + Google/PSI/browser | Brief writer, Ask, optional verify narration |
+
+**Not LLMs:** Google GSC/GA4, PageSpeed key, GitHub token, CMS webhook, Supabase, hosting (Render/Cloudflare).
+
+### Department agents (the pool)
 
 | Agent | Job |
 |-------|-----|
@@ -56,16 +72,16 @@ Sensitive acts (outreach, destructive, sitewide indexing, browser login) **alway
 | rank-watch | GSC position/page tracking (measured) |
 | psi | Core Web Vitals / PageSpeed tasks |
 | analyst | Cross-department prioritization |
-| brief-writer | Fix briefs on high-priority issues |
+| brief-writer | Fix briefs (Claude if keyed, else template) |
 | director | Idempotent Team Tasks |
 | fixer-pr | PR proposals when repo + autonomy≥pr |
 | fixer-cms | CMS webhook when autonomy=ship |
 | qc-verify | Independent live re-check |
 | computer | Playwright homepage screenshot / login wall |
-| reporter | Executive synthesis into memory |
+| reporter | Executive synthesis into memory (feeds report-style summary) |
 | outreach | Draft only + approval |
 
-**Waves:** `dept-daily` (main), `seo-daily`, `audit-full`, `fix-wave`, `rank-weekly`, `psi`, `outreach-draft`.
+**Report honesty:** agents do not invent Intelligence Report numbers. Metrics come from GSC/GA4/PSI sync; reporter summarizes counts into memory; Ask uses Claude only on stored data.
 
 ---
 
