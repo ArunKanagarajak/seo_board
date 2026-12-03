@@ -2,7 +2,7 @@
 
 **Autonomous SEO ops** — find issues, create work, check the live site, mark **Verified**.
 
-Agents live inside the board (not a separate chat app): audit → Team Tasks → optional Playwright computer → live prove. Full reference: [PRODUCT.md](PRODUCT.md).
+Agents live inside the board (not a separate chat app): audit → Team Tasks → optional Playwright computer → live prove. Full reference: [PRODUCT.md](PRODUCT.md). **Company pitch / what agents do:** [docs/COMPANY-PITCH.md](docs/COMPANY-PITCH.md).
 
 ## What you get
 
