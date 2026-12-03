@@ -1,85 +1,318 @@
 # SEO Board
 
-**Autonomous SEO ops** — find issues, create work, check the live site, mark **Verified**.
+**Autonomous SEO operations product** for companies that want search work to run like a department — not a spreadsheet, and not a chat toy.
 
-Agents live inside the board (not a separate chat app): full **SEO department pool** crawls/audits → briefs/tasks → optional PR/CMS by autonomy → live prove. Full reference: [PRODUCT.md](PRODUCT.md). **Company pitch:** [docs/COMPANY-PITCH.md](docs/COMPANY-PITCH.md).
+A company (or you, hosting many companies) connects their site and Google access. SEO Board pulls live Search Console / GA4 / optional Clarity / PageSpeed data onto one board, then **department agents** crawl the site, open issues, write fix briefs, create Team Tasks, optionally propose git PRs or CMS patches (by autonomy level), screenshot the live homepage, and only treat something as **Verified** when live evidence agrees.
 
-## What you get
+This repository is the full product: UI, API, migrations, agents, computer (Playwright), and docs. Clone it, configure keys, and the loop works. Hosted deploy (Render + Cloudflare Pages + Supabase) is the same code path.
 
-| Capability | Where |
-|------------|--------|
-| Multi-tenant companies + sites | Admin → Connect Google (GSC / GA4) + optional Clarity |
-| SEO Work, Tasks, PSI, Ask | Module pages + Express API |
-| **Addressed → Verified** | Human claims a fix; API verifies with live tools before Verified |
-| **Department agents** | [`agents.html`](agents.html) · `POST /api/agents/run` · org key vault · autonomy levels |
+| Doc | Use |
+|-----|-----|
+| This README | End-to-end what it does, how work flows, how to run and sell it |
+| [PRODUCT.md](PRODUCT.md) | Architecture, tenancy, credentials, APIs |
+| [PRODUCT-RULEBOOK.md](PRODUCT-RULEBOOK.md) | Roles, isolation, verify rules |
+| [docs/COMPANY-PITCH.md](docs/COMPANY-PITCH.md) | Buyer-facing pitch language |
 
-### Clone → run
+---
 
-1. Copy `server/.env.example` → `server/.env` and fill Supabase + Google OAuth (+ optional Anthropic/PSI).
-2. Apply `supabase/migrations/` through `0007_agent_departments.sql`.
-3. `npm install` · `npm run playwright:install` · `npm run bootstrap` · `npm start` (or `docker compose up`).
-4. Point Pages/`assets/app-config.js` at the API → Admin create company → Connect Google → Agents → `dept-daily`.
+## What problem it solves
 
-Org admins can paste Anthropic / PSI / GitHub / CMS keys in the Agents UI (vault); host env is the fallback.
+Marketing and SEO teams usually:
 
-### Autonomy levels
+1. Export GSC / audits into sheets  
+2. Argue about priorities in chat  
+3. “Fix” something on the site  
+4. Never prove the live page actually changed  
+5. Lose the trail of who owns what  
 
-`off` → `suggest` (default: issues/briefs) → `task` (Team Tasks) → `pr` (PR proposals, never merge) → `ship` (CMS webhook; Applied ≠ Verified).
+SEO Board replaces that **ops department workflow**:
 
-### Agent waves
+1. **Sense** — sync Google tools + crawl the site + PageSpeed  
+2. **Plan** — specialists rank and brief issues by department  
+3. **Act** — create Team Tasks (and optionally PR / CMS proposals)  
+4. **Prove** — human ticks Addressed; API re-checks live evidence → Verified or clears the claim  
+5. **Watch** — rank-watch reads GSC positions over time (**measured, not attributed**)
 
-| Wave | Does |
-|------|------|
-| `dept-daily` | Full department fan-out: crawl + specialists + briefs + tasks + PSI + computer + prove + report |
-| `seo-daily` | Same ops loop (compat) |
-| `audit-full` | Heavier QC + fix proposals |
-| `fix-wave` | PR/CMS proposals + QC only |
-| `rank-weekly` | Sync + GSC rank watch + report |
-| `psi` | PageSpeed only |
-| `outreach-draft` | Draft + approval — never sends unattended |
+Agents do not silently rewrite production on the default settings. That honesty is intentional: buyers fear rogue bots; autonomy is an explicit ladder.
 
-Cron: `POST /api/jobs/agent-daily` with `x-cron-secret` runs `dept-daily` for sites with `schedule_enabled`.
+---
 
-## Stack
+## End-to-end working flow
 
-| Layer | Tech |
-|-------|------|
-| UI | Static HTML/JS on Cloudflare Pages |
-| API | Express on Render (`server/`) |
-| Data / Auth / Vault | Supabase |
-| Agents | `server/src/agents/` + migration `0006_agents.sql` |
-| Computer | Playwright Chromium per site under `server/data/computers/` (gitignored) |
-| Verify | Live HTTP + GSC + GA4 + Clarity + Anthropic |
-
-## Quick setup
-
-1. **Supabase** — run all migrations in `supabase/migrations/` (includes `0006_agents.sql`). Empty platform; no seeded customer.
-2. **Render** — deploy `seo-board-api` from `render.yaml`. Copy env from `server/.env.example`.
-3. **Cloudflare Pages** — project `seo-board`; set `assets/app-config.js` (or `window.GB_CONFIG`) with Supabase anon URL/key and `apiBase` → Render.
-4. **Google OAuth** — Web client; redirect URI `https://YOUR_API_HOST/api/oauth/google/callback`.
-5. **First company** — platform admin (`admin.html`) → create company + site → **Connect Google**.
-6. **Agents (optional)** — `npm run playwright:install` on the API host for live browser audits; open **Agents** and run `seo-daily`.
-7. **Clarity (optional)** — `POST /api/sites/current/clarity` with `{ "url": "https://…/latest" }` as org admin.
-
-### Cron / one-click wave
-
-```http
-POST /api/agents/run
-x-cron-secret: YOUR_CRON_SECRET
-Content-Type: application/json
-
-{ "siteId": "…", "wave": "seo-daily" }
+```text
+                    ┌─────────────────────────────────────────┐
+                    │  Company admin connects site + Google     │
+                    │  (optional Clarity, org vault API keys)   │
+                    └───────────────────┬─────────────────────┘
+                                        │
+                                        v
+┌──────────────┐   sync/crawl/PSI   ┌──────────────────────────┐
+│ Growth Board │ ◄───────────────── │  dept-daily agent wave   │
+│ SEO Work     │                    │  (orchestrator + roles)  │
+│ Ops / Report │                    └────────────┬─────────────┘
+│ Page Speed   │                                 │
+└──────┬───────┘                                 │
+       │                                         v
+       │                              issues + briefs + tasks
+       │                                         │
+       v                                         v
+┌──────────────┐                      ┌──────────────────────┐
+│ Team Tasks   │ ◄── director ─────── │ Humans / agency ship │
+│ (SEO / Dev)  │                      │ CMS or code changes  │
+└──────┬───────┘                      └──────────┬───────────┘
+       │                                         │
+       │  tick Addressed                         │
+       v                                         v
+┌──────────────────────────────────────────────────────────────┐
+│ Live verify (HTTP + connected tools + optional Anthropic)      │
+│ → Verified  or  Verify failed (checkbox clears)               │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-Authenticated admins/seo can run the same from the Agents control room (Bearer).
+### Day-in-the-life (how a company uses it)
 
-### Team login (optional)
+1. **Platform admin** creates the company + site in `admin.html` (domain + name).  
+2. **Company admin** signs in, opens the board, clicks **Connect Google** (Search Console + GA4 OAuth for that site). Optionally pastes a Clarity export URL.  
+3. Optional: in **Agents**, paste org keys (Anthropic, PageSpeed, GitHub token, CMS webhook) — or rely on host `.env`.  
+4. Set **autonomy** (start at `suggest` or `task`). Save crawl limit / repo URL if using PR mode later.  
+5. Click **Run wave → `dept-daily`** (or enable schedule + cron `agent-daily`).  
+6. Watch the run log: recon → sync → crawler → technical / onpage / schema / links / content / geo / rank-watch → PSI → analyst → briefs → director tasks → computer screenshot → verify → reporter.  
+7. Open **Team Tasks** / **SEO Work**. Assign owners. Ship fixes on the real website.  
+8. Tick **Addressed** on the issue/task row. The API proves it live.  
+9. Next wave skips duplicate open tasks, refreshes crawl findings, updates rank-watch memory.  
+10. For growth outreach: run `outreach-draft` → approve in Agents → humans send (product never auto-DMs LinkedIn).
+
+That is the product loop: **audit → build work → prove**.
+
+---
+
+## Product surfaces (what each page is for)
+
+| Page | Purpose |
+|------|---------|
+| `index.html` — Growth Board | KPI / overview snapshot for the active site |
+| `seo-work.html` — SEO Work | GSC-style issues, clusters, Addressed |
+| `ops.html` — SEO Ops | Drill-downs (exec / geo / page / keyword style views) |
+| `report.html` — Intelligence Report | Narrative / report surface |
+| `platform.html` — Internal Platform | Broader platform modules |
+| `psi.html` — Page Speed | PSI scores and performance issues |
+| `tasks.html` — Team Tasks | Backlog agents and humans share |
+| `ask.html` — Ask | Q&A over stored board data (Anthropic) |
+| `agents.html` — Agents | Control room: waves, autonomy, keys, computer, approvals, run log |
+| `admin.html` — Admin | Platform superadmin: create/suspend companies |
+| `onboarding.html` / `login.html` | Auth / first-run paths |
+
+Navigation is injected by `assets/site-nav.js`. Active site comes from the live API session (`assets/live-api.js` + `assets/app-config.js`).
+
+---
+
+## Department agents (the pool)
+
+All live under `server/src/agents/`. One **orchestrator** runs a wave; each **role** is a specialist.
+
+| Agent | What it does |
+|-------|----------------|
+| **Orchestrator** | Runs the wave, logs `agent_jobs` / `agent_runs`, records last wave on site settings |
+| **Recon** | Are GSC/GA4/Clarity connected? How many open issues/tasks? |
+| **Sync + weekly review** | Pulls fresh GSC/GA4/Clarity; refreshes issue reviews (existing jobs) |
+| **Crawler** | Sample BFS crawl (respects crawl_limit): status, title/meta/H1, noindex, JSON-LD hints, robots/sitemap sniff → writes `issues` |
+| **Technical** | Triages indexability / robots / 4xx–5xx style issues |
+| **On-page** | Titles, meta descriptions, H1 problems |
+| **Schema** | Missing JSON-LD style findings |
+| **Links** | Broken URLs + internal-link opportunities from GSC pages |
+| **Content** | Content refresh opportunities from GSC queries (position/impressions gates) |
+| **Local / geo** | Geo review issues when an ops snapshot exists |
+| **Rank watch** | Stores top pages/queries from GSC (measured only) |
+| **PSI / CWV** | PageSpeed sync + Dev tasks when PSI key exists |
+| **Analyst** | Ranks open high-priority issues for tasking |
+| **Brief writer** | Fix briefs on high-priority issues (template or Anthropic) |
+| **Director** | Idempotent Team Tasks (no duplicate open title); respects autonomy ≥ `task` |
+| **Fixer PR** | Autonomy ≥ `pr` + repo URL: records PR proposal / approval gate (never merges) |
+| **Fixer CMS** | Autonomy = `ship` + approval: posts reversible webhook payload (Applied ≠ Verified) |
+| **QC / verify** | Independent live HTTP sample probes; pending Addressed count |
+| **Computer** | Playwright Chromium per site; homepage screenshot; login-wall takeover flag |
+| **Reporter** | Executive synthesis into `agent_memories` |
+| **Outreach** | Draft message only; always approval before any send path |
+
+### Waves you can run
+
+| Wave | When to use |
+|------|-------------|
+| **`dept-daily`** | Main weekday department loop (default for cron) |
+| **`seo-daily`** | Compatible ops loop (same family) |
+| **`audit-full`** | Heavier QC + fix proposals after sense |
+| **`fix-wave`** | PR/CMS proposals + QC only |
+| **`rank-weekly`** | Sync + rank-watch + report |
+| **`psi`** | PageSpeed only |
+| **`outreach-draft`** | Outreach draft + approval row |
+
+UI: Agents → choose wave → **Run wave**.  
+API: `POST /api/agents/run` with Bearer (admin/seo) or `x-cron-secret`.  
+Schedule: set `schedule_enabled` on the site, then cron `POST /api/jobs/agent-daily`.
+
+---
+
+## Autonomy levels (critical for buyers)
+
+Configured per site in Agents → **Site agent settings** (`GET|PUT /api/sites/current/agent-settings`).
+
+| Level | Agents may… | Agents must not… |
+|-------|--------------|-------------------|
+| **`off`** | Nothing autonomous | Run department waves (skipped) |
+| **`suggest`** (default) | Crawl, write issues, briefs, reports, screenshots | Create Team Tasks, open PRs, CMS write |
+| **`task`** | Everything in suggest + create/link Team Tasks + PSI tasks | Open PRs or CMS write |
+| **`pr`** | Everything in task + PR proposals when repo URL + approval rules | Merge PRs; silent production edits |
+| **`ship`** | Everything in pr + CMS webhook writes after approval | Claim Verified without live prove |
+
+**Always require human approval (any autonomy):** outbound messages, destructive acts, sitewide indexing changes, browser login takeover, opening PRs, CMS writes.
+
+---
+
+## Keys, access, and what “connect” means
+
+Autonomy scales with what is connected. **Keys = fuel.**
+
+### What the company connects
+
+| Access | Required? | How |
+|--------|-----------|-----|
+| Site domain | Yes | Admin creates site |
+| Google Search Console + GA4 | Yes for real SEO sense | **Connect Google** OAuth on the board |
+| Clarity export URL | Optional | API / site clarity endpoint |
+| Teammates | Yes | Members: admin / seo / dev / viewer |
+| Git repo URL | For PR mode | Agents site settings |
+| CMS webhook | For ship mode | Org vault `cms` provider (URL as secret) |
+
+### What the host (or org vault) provides
+
+| Secret | Purpose | Where |
+|--------|---------|--------|
+| Supabase URL + service role + anon | DB, auth, vault | `server/.env` |
+| Google OAuth client id/secret + redirect | Connect Google | `server/.env` |
+| `CRON_SECRET` | Unattended jobs / agent-daily | `server/.env` |
+| `ANTHROPIC_API_KEY` | Ask + smarter briefs/verify language | Host env **or** org vault |
+| `GOOGLE_PAGESPEED_API_KEY` | PSI agent | Host env **or** org vault |
+| `GITHUB_TOKEN` | PR fixer token presence | Host env **or** org vault |
+| CMS webhook URL | Ship adapter | Org vault `cms` |
+| Playwright Chromium | Computer screenshots | `npm run playwright:install` on API host |
+
+Org Admin pastes vault secrets in Agents (`PUT /api/org/secrets`). Resolution order: **org vault → host env**.
+
+Never commit live `.env`, OAuth secrets, or customer exports.
+
+---
+
+## Addressed → Verified (proof, not vibes)
+
+This is the product differentiator versus “AI said it’s fixed.”
+
+1. Someone believes a fix is live and ticks **Addressed** (SEO Work, tasks, report surfaces, etc.).  
+2. API loads that row’s context and runs **live probes** for **that site’s** connectors (HTTP, GSC/GA4/Clarity/PSI as applicable, optional Anthropic narration).  
+3. Hard fail (example: URL still 404) → **Verify failed**, claim cleared.  
+4. Hard pass or LLM confirms from live evidence → **Verified**.  
+5. Inconclusive evidence → **Verify failed** (never trust the human tick alone for audit claims).
+
+Agent-created tasks use the same path. **CMS “Applied” is not Verified.** **PR merged is not Verified** until the live site proves it.
+
+---
+
+## Stack and repo layout
+
+| Layer | Tech | Location |
+|-------|------|----------|
+| UI | Static HTML/JS | `*.html`, `assets/` → Cloudflare Pages |
+| API | Express (Node 20+) | `server/src/index.js` → Render / Docker / local `:8787` |
+| Data / Auth / Vault | Supabase Postgres + Auth + Vault | `supabase/migrations/` |
+| Agents | Orchestrator + roles + policy | `server/src/agents/` |
+| Computer | Playwright persistent profiles | `server/data/computers/` (gitignored) |
+| Jobs | Sync, review, PSI, verify-ack, agent-daily | `server/src/jobs*` |
+
+Important migrations:
+
+- `0001_product.sql` … base multi-tenant product  
+- `0006_agents.sql` — memories, jobs, approvals  
+- `0007_agent_departments.sql` — site agent settings, org secrets, expanded connection providers  
+
+---
+
+## Clone and run (local product)
+
+### 1. Prerequisites
+
+- Node 20+  
+- A Supabase project (hosted is fine)  
+- Google Cloud OAuth Web client  
+- Optional: Anthropic + PageSpeed keys  
+
+### 2. Install and env
+
+```bash
+git clone https://github.com/ArunKanagarajak/seo_board.git
+cd seo_board
+npm install
+cp server/.env.example server/.env
+# Edit server/.env — Supabase, Google OAuth, CRON_SECRET, optional Anthropic/PSI
+```
+
+Set Google redirect URI to:
+
+`http://localhost:8787/api/oauth/google/callback` (local)  
+or `https://YOUR_API_HOST/api/oauth/google/callback` (production).
+
+### 3. Database
+
+In Supabase SQL editor (or CLI), run **all** files in `supabase/migrations/` in order through **`0007_agent_departments.sql`**.
+
+### 4. API + browser computer
+
+```bash
+npm run playwright:install
+npm run bootstrap          # checks env + optional health
+npm start                  # http://127.0.0.1:8787
+```
+
+Or: `docker compose up` (expects `server/.env`).
+
+### 5. UI config
+
+Edit `assets/app-config.js` (or inject `window.GB_CONFIG`) with:
+
+- Supabase anon URL + anon key  
+- `apiBase` pointing at your API (`http://127.0.0.1:8787` locally)
+
+Open static HTML via a local static server or your Pages deploy. Sign in, open `admin.html`, create company + site, Connect Google, open `agents.html`, run `dept-daily`.
+
+### 6. Scripts cheat sheet
+
+```bash
+npm start                   # API
+npm run bootstrap           # env / health checklist
+npm run test:product        # unit tests including agent policy/autonomy
+npm run deploy:cf           # stage + deploy Cloudflare Pages bundle
+npm run playwright:install  # Chromium for agent computer
+npm run psi:weekly          # helper for PSI weekly path
+```
+
+Sample GitHub Actions YAMLs live in `docs/github-workflows/` (copy into `.github/workflows/` when the pushing account has `workflow` scope).
+
+---
+
+## Production deploy (multi-tenant SaaS shape)
+
+1. **Supabase** — migrations applied; Auth configured for your app URL.  
+2. **Render** — `render.yaml` service `seo-board-api`; env from `server/.env.example`; health `GET /api/health`.  
+3. **Cloudflare Pages** — project name `seo-board` (or `PAGES_PROJECT_NAME`); `npm run deploy:cf`; `GB_CONFIG` / `app-config.js` → Render API + Supabase anon.  
+4. **Google OAuth** — production redirect URI must match API callback.  
+5. **Cron** — call `POST /api/jobs/sync`, `POST /api/jobs/review`, `POST /api/jobs/psi-weekly`, `POST /api/jobs/agent-daily` with `x-cron-secret` (or Bearer cron).  
+6. **Playwright** — install Chromium on the API image/host if you want computer screenshots in production.
+
+### Optional team login
 
 Set **both** `TEAM_USERNAME` and `TEAM_PASSWORD` on the API. If either is missing, team login is disabled (Supabase Auth only).
 
 ### Single-tenant shortcuts
 
-Only when you truly host one company on the deploy:
+Only when one company owns the whole deploy:
 
 ```
 ALLOW_GLOBAL_GA4=1
@@ -90,35 +323,65 @@ DEFAULT_ORG_ID=…
 DEFAULT_SITE_ID=…
 ```
 
-## Addressed → Verified
+---
 
-1. User ticks **Addressed** on a row (SEO Work, Report, Tasks, …).
-2. API loads claim context + live probes for **that site’s** connectors.
-3. Hard fail (e.g. live HTTP still 404) → **Verify failed**, checkbox clears.
-4. Hard pass or LLM confirms from live evidence → **Verified**.
-5. Inconclusive live evidence → **Verify failed** (never trust the tick alone).
+## Main API surfaces (operators)
 
-Agent-created tasks still follow this path — Addressed remain the claim; Verified is proof.
+**Auth / me:** `POST /api/auth/login`, `POST /api/auth/refresh`, `GET /api/me`  
+**Admin:** `GET|POST /api/admin/companies`, suspend  
+**Site:** overview, issues, tasks, sync, clarity, export  
+**OAuth:** `GET /api/oauth/google/start`, callback  
+**Ask:** `POST /api/ask`  
+**Addressed:** `GET|POST|DELETE /api/ack`  
+**PSI:** `GET /api/psi/scores`, `GET /api/psi/issues`  
+**Jobs (cron):** sync, review, import-overview, psi-*, **agent-daily**  
+**Agents:** run, runs, policy, computer status/screenshot, approvals, **agent-settings**, **org/secrets**
 
-## Product rules
+Full detail: [PRODUCT.md](PRODUCT.md) §9.
 
-See [PRODUCT-RULEBOOK.md](PRODUCT-RULEBOOK.md) for roles, org isolation, and sync rules.
+Example unattended department run:
 
-## Scripts
+```http
+POST /api/agents/run
+x-cron-secret: YOUR_CRON_SECRET
+Content-Type: application/json
 
-```bash
-npm start                 # API on :8787
-npm run test:product      # unit tests (includes agent policy)
-npm run deploy:cf         # Cloudflare Pages bundle
-npm run playwright:install  # Chromium for agent computer
+{ "siteId": "<uuid>", "wave": "dept-daily" }
 ```
 
-Sample GitHub Actions YAMLs (Pages deploy, PSI, refresh) are in `docs/github-workflows/`. Copy them to `.github/workflows/` after granting the `workflow` OAuth scope on the pushing account.
+---
 
-## Demo data
+## Demo / offline fixtures
 
-`data/*.json` ships as tiny **example.com** fixtures so the UI renders offline. Replace by connecting tools and running sync / `POST /api/jobs/import-overview` with `siteId` + `organizationId`.
+`data/*.json` and `data/agent-crawl-sample.json` are **example.com-shaped** fixtures so the static UI can render without a live tenant. Production truth is Supabase after Connect Google + sync / agent waves. Do not commit customer dumps.
+
+---
+
+## Roles (who can do what)
+
+| Role | Typical powers |
+|------|----------------|
+| Platform superadmin | Create/suspend companies, support across orgs |
+| Company admin | Connect Google/Clarity, org secrets, autonomy, approvals |
+| SEO / Dev | Run waves (write tasks), work the backlog, Ask |
+| Viewer | Read board; no task writes / agent runs |
+
+Exact matrix: [PRODUCT-RULEBOOK.md](PRODUCT-RULEBOOK.md).
+
+---
+
+## What this product is not (say this when selling)
+
+- Not a guarantee of #1 rankings on a timeline — rank-watch is **measured** GSC data  
+- Not unattended LinkedIn / email spam — outreach is **draft + approval**  
+- Not a desktop Screaming Frog clone — crawl is a **server sample crawler** feeding the board  
+- Not a fork of Rakazo / SEO Autopilot / Narwhal — we copy **patterns**, keep code in this repo  
+- Not “agents silently edit production” on default autonomy  
+
+Default story: **connect access → agents keep the board and backlog alive → humans ship → Verified only with proof.** Raise autonomy to `pr` / `ship` only when the company is ready.
+
+---
 
 ## License
 
-Private / your terms. Do not commit `.env`, Google client secrets, or customer exports.
+Private / your terms. Do not commit `.env`, Google client secrets, service-account JSON, or customer exports.
