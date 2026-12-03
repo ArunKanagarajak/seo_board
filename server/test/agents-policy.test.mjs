@@ -16,5 +16,5 @@ test('outbound and browser login require approval', () => {
 test('policySummary lists gates', () => {
   const s = policySummary();
   assert.ok(s.autoAllow.includes(ACTION.CREATE_TASK));
-  assert.ok(s.requiresApproval.includes(ACTION.OUTBOUND_MESSAGE));
+  assert.ok(s.alwaysApproval.includes(ACTION.OUTBOUND_MESSAGE));
 });

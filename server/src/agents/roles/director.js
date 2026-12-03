@@ -1,4 +1,6 @@
-/** seo-director: turn analyst candidates into idempotent Team Tasks. */
+/** seo-director: turn analyst candidates into idempotent Team Tasks (autonomy >= task). */
+
+import { assertAutonomy } from '../policy.js';
 
 export const ROLE = 'seo-director';
 
@@ -7,9 +9,23 @@ function newTaskId() {
 }
 
 export async function runDirector(db, site, analyst, { maxTasks = 15 } = {}) {
+  const auto = await assertAutonomy(db, site, 'task');
+  if (!auto.ok) {
+    return {
+      role: ROLE,
+      skipped: true,
+      reason: auto.reason,
+      autonomy: auto.autonomy,
+      created: [],
+      linked: [],
+      skippedRows: [],
+      tools_used: ['site_agent_settings'],
+    };
+  }
+
   const created = [];
   const linked = [];
-  const skipped = [];
+  const skippedRows = [];
   const candidates = (analyst && analyst.candidates) || [];
 
   for (const c of candidates.slice(0, maxTasks)) {
@@ -26,22 +42,24 @@ export async function runDirector(db, site, analyst, { maxTasks = 15 } = {}) {
 
     if (existing) {
       linked.push({ id: existing.id, title, issueId: c.id });
-      if (c.id) {
-        await db.from('issues').update({ status: 'open' }).eq('id', c.id).eq('site_id', site.id);
-      }
       continue;
     }
 
     const taskId = newTaskId();
     const details = [
-      `Autonomous SEO agent created this task from open issue ${c.id}.`,
+      `Department agent created this task from open issue ${c.id}.`,
       c.url ? `URL: ${c.url}` : null,
       c.action ? `Suggested action: ${c.action}` : null,
       '',
-      'After fixing on the live site, tick Addressed on SEO Work / board so live verify can run.',
+      'After fixing on the live site, tick Addressed so live verify can run.',
     ]
       .filter(Boolean)
       .join('\n');
+
+    const team =
+      c.category && /psi|performance|lcp|cls|cwv/i.test(String(c.category))
+        ? 'Development'
+        : 'SEO';
 
     const { error } = await db.from('tasks').insert({
       id: taskId,
@@ -52,11 +70,11 @@ export async function runDirector(db, site, analyst, { maxTasks = 15 } = {}) {
       details,
       status: 'todo',
       priority: c.priority || 'high',
-      team: 'SEO',
-      source: 'agent-seo-daily',
+      team,
+      source: 'agent-dept-daily',
     });
     if (error) {
-      skipped.push({ title, error: error.message });
+      skippedRows.push({ title, error: error.message });
       continue;
     }
     await db.from('task_events').insert({
@@ -65,16 +83,17 @@ export async function runDirector(db, site, analyst, { maxTasks = 15 } = {}) {
       actor: 'seo-director',
       from_status: null,
       to_status: 'todo',
-      note: 'created by autonomous seo-daily wave',
+      note: 'created by department agent wave',
     });
-    created.push({ id: taskId, title, issueId: c.id, priority: c.priority });
+    created.push({ id: taskId, title, issueId: c.id, priority: c.priority, team });
   }
 
   return {
     role: ROLE,
+    autonomy: auto.autonomy,
     created,
     linked,
-    skipped,
-    tools_used: ['tasks', 'task_events', 'issues'],
+    skipped: skippedRows,
+    tools_used: ['tasks', 'task_events', 'issues', 'site_agent_settings'],
   };
 }

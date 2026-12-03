@@ -1,0 +1,22 @@
+{
+  "domain": "example.com",
+  "pages": [
+    {
+      "url": "https://example.com/",
+      "status": 200,
+      "title": "Example Domain",
+      "metaDesc": "",
+      "h1s": ["Example Domain"],
+      "jsonLd": false
+    },
+    {
+      "url": "https://example.com/missing",
+      "status": 404,
+      "title": "",
+      "metaDesc": "",
+      "h1s": [],
+      "jsonLd": false
+    }
+  ],
+  "note": "Offline fixture shape for department crawler demos — live waves write real issues."
+}

@@ -1,4 +1,6 @@
-/** Approval / safety gates for agent actions. */
+/** Approval / autonomy gates for agent actions. */
+
+import { autonomyAtLeast, getSiteAgentSettings } from './settings.js';
 
 export const ACTION = {
   BROWSER_LOGIN: 'browser_login',
@@ -6,16 +8,44 @@ export const ACTION = {
   DESTRUCTIVE: 'destructive',
   CREATE_TASK: 'create_task',
   RUN_WAVE: 'run_wave',
+  OPEN_PR: 'open_pr',
+  CMS_WRITE: 'cms_write',
+  SITEWIDE_INDEXING: 'sitewide_indexing',
 };
 
-/** Actions that may run without a human ticket in Phase 1–2. */
 const AUTO_ALLOW = new Set([ACTION.CREATE_TASK, ACTION.RUN_WAVE]);
 
+const ALWAYS_APPROVE = new Set([
+  ACTION.OUTBOUND_MESSAGE,
+  ACTION.DESTRUCTIVE,
+  ACTION.SITEWIDE_INDEXING,
+  ACTION.BROWSER_LOGIN,
+]);
+
 export function requiresApproval(action) {
+  if (ALWAYS_APPROVE.has(action)) return true;
+  if (action === ACTION.OPEN_PR || action === ACTION.CMS_WRITE) return true;
   return !AUTO_ALLOW.has(action);
 }
 
+export async function assertAutonomy(db, site, neededLevel) {
+  const settings = await getSiteAgentSettings(db, site);
+  const ok = autonomyAtLeast(settings.autonomy, neededLevel);
+  return {
+    ok,
+    autonomy: settings.autonomy,
+    needed: neededLevel,
+    settings,
+    reason: ok
+      ? null
+      : `autonomy=${settings.autonomy} is below required ${neededLevel}`,
+  };
+}
+
 export async function assertAllowed(db, { organizationId, siteId, action, actor, payload }) {
+  if (action === ACTION.CREATE_TASK || action === ACTION.RUN_WAVE) {
+    return { allowed: true, mode: 'auto' };
+  }
   if (!requiresApproval(action)) {
     return { allowed: true, mode: 'auto' };
   }
@@ -58,7 +88,8 @@ export async function assertAllowed(db, { organizationId, siteId, action, actor,
 export function policySummary() {
   return {
     autoAllow: [...AUTO_ALLOW],
-    requiresApproval: [ACTION.BROWSER_LOGIN, ACTION.OUTBOUND_MESSAGE, ACTION.DESTRUCTIVE],
-    note: 'LinkedIn/outbound sends never auto-run; drafts go to agent_approvals.',
+    alwaysApproval: [...ALWAYS_APPROVE],
+    autonomyLevels: ['off', 'suggest', 'task', 'pr', 'ship'],
+    note: 'Default autonomy=suggest (issues/briefs). task creates Team Tasks. pr/ship need higher autonomy + approvals for risky acts.',
   };
 }

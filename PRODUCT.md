@@ -338,24 +338,19 @@ Local default: `apiBase` → `http://localhost:8787` when hostname is localhost.
 - `POST /api/jobs/import-overview` — push `latest.json` body + `siteId` / `organizationId`
 - `POST /api/jobs/psi-sync`, `psi-tasks`, `psi-weekly`
 
-**Autonomous agents** (Bearer admin/seo or `x-cron-secret`)
+**Autonomous department agents** (Bearer admin/seo or `x-cron-secret`)
 
-- `POST /api/agents/run` — body `{ siteId, wave }` where `wave` is `seo-daily` | `audit-full` | `psi` | `outreach-draft`
-- `GET /api/agents/runs?siteId=` — recent `agent_runs`
-- `GET /api/agents/policy` — approval gates summary
-- `GET /api/agents/computer/:siteId/status` + `/screenshot` — Playwright computer session
-- `GET /api/agents/approvals` · `POST /api/agents/approvals/:id/decide` — outreach / browser login gates
+- `POST /api/agents/run` — `{ siteId, wave }` where `wave` is `dept-daily` | `seo-daily` | `audit-full` | `fix-wave` | `rank-weekly` | `psi` | `outreach-draft`
+- `POST /api/jobs/agent-daily` — cron: all sites with `schedule_enabled` (or body `siteId`)
+- `GET|PUT /api/sites/current/agent-settings` — autonomy, crawl_limit, repo_url, schedule
+- `GET|PUT /api/org/secrets` — org vault for `anthropic` | `psi` | `github` | `cms` (host env fallback)
+- `GET /api/agents/runs` · `policy` · `computer/:siteId/*` · `approvals`
 
-UI: [`agents.html`](agents.html) control room (nav **Agents**). Migration: `supabase/migrations/0006_agents.sql` (`agent_memories`, `agent_jobs`, `agent_approvals`). Runtime: `server/src/agents/` (orchestrator + roles + policy + Playwright computer).
+UI: [`agents.html`](agents.html). Migrations: `0006_agents.sql`, `0007_agent_departments.sql`. Runtime: `server/src/agents/` department roles + crawler + fixer_pr/cms + QC.
 
-**Wave behavior (Phase 1–3 in-repo)**
+**Autonomy:** `off` → `suggest` (default) → `task` → `pr` → `ship`. Company pitch: [docs/COMPANY-PITCH.md](docs/COMPANY-PITCH.md).
 
-1. **seo-daily** — recon → optional sync/weekly review → analyst candidates → idempotent Team Tasks (director) → PSI task creation when key present → Playwright home audit → sample verify
-2. **psi** — PSI sense + task creation only
-3. **audit-full** — same as seo-daily with full computer + verify emphasis
-4. **outreach-draft** — stores draft + `agent_approvals` row; **never sends** without human approve (and send remains out of band)
-
-Addressed → Verified remains the source of truth for “fixed.” Website-repo PR fixer is optional Phase 3 and never force-merges.
+Addressed → Verified remains the source of truth for “fixed.” PRs never force-merge; CMS Applied ≠ Verified.
 
 ---
 

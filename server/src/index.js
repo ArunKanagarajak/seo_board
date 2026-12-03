@@ -33,11 +33,19 @@ import {
 } from './team-auth.js';
 import {
   runWave,
+  runScheduledAgentDaily,
   listRuns,
   getComputerStatus,
   getScreenshotBase64,
   policySummary,
+  DEPARTMENT_ROLES,
 } from './agents/orchestrator.js';
+import {
+  getSiteAgentSettings,
+  upsertSiteAgentSettings,
+  AUTONOMY,
+} from './agents/settings.js';
+import { upsertOrgSecret, listOrgSecretStatus } from './agents/keys.js';
 
 const envFile = join(dirname(fileURLToPath(import.meta.url)), '..', '.env');
 if (existsSync(envFile)) {
@@ -764,11 +772,74 @@ export function createApp() {
   }));
 
   // PSI cron jobs. Monday weekly: POST /api/jobs/psi-weekly (scan then create Dev tasks).
-  // Autonomous agents control plane (seo-daily / audit-full / psi / outreach-draft)
+  // Autonomous agents control plane (dept-daily / audit-full / fix-wave / …)
   app.get('/api/agents/policy', async (req, res) => {
     const actor = await actorFrom(req, req.db);
     if (!requireActor(actor, res)) return;
-    json(res, policySummary());
+    json(res, { ...policySummary(), departments: DEPARTMENT_ROLES, autonomyLevels: AUTONOMY });
+  });
+
+  app.get('/api/sites/current/agent-settings', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const settings = await getSiteAgentSettings(req.db, site.row);
+    json(res, { settings, departments: DEPARTMENT_ROLES });
+  });
+
+  app.put('/api/sites/current/agent-settings', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canAdminOrg(site.role) && !actor.isPlatformAdmin) {
+      return json(res, { error: 'forbidden' }, 403);
+    }
+    try {
+      const settings = await upsertSiteAgentSettings(req.db, site.row, req.body || {});
+      json(res, { ok: true, settings });
+    } catch (err) {
+      json(res, { error: err.message }, 400);
+    }
+  });
+
+  app.get('/api/org/secrets', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canAdminOrg(site.role) && !actor.isPlatformAdmin) {
+      return json(res, { error: 'forbidden' }, 403);
+    }
+    const secrets = await listOrgSecretStatus(req.db, site.row.organization_id);
+    json(res, { secrets });
+  });
+
+  app.put('/api/org/secrets', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canAdminOrg(site.role) && !actor.isPlatformAdmin) {
+      return json(res, { error: 'forbidden' }, 403);
+    }
+    const provider = String((req.body && req.body.provider) || '');
+    const secret = req.body && req.body.secret;
+    if (!secret) return json(res, { error: 'secret required' }, 400);
+    try {
+      // Service role needed for vault RPC write
+      const admin = supabaseAdmin();
+      const row = await upsertOrgSecret(admin || req.db, {
+        organizationId: site.row.organization_id,
+        provider,
+        secret: String(secret),
+        meta: { set_by: actor.email || actor.userId },
+      });
+      json(res, { ok: true, secret: row });
+    } catch (err) {
+      json(res, { error: err.message }, 400);
+    }
   });
 
   app.get('/api/agents/runs', async (req, res) => {
@@ -861,8 +932,16 @@ export function createApp() {
     }
     const db = cron ? supabaseAdmin() : req.db;
     if (!db) return json(res, { error: 'database not configured' }, 503);
-    const wave = String((req.body && req.body.wave) || 'seo-daily');
-    const allowed = new Set(['seo-daily', 'audit-full', 'psi', 'outreach-draft']);
+    const wave = String((req.body && req.body.wave) || 'dept-daily');
+    const allowed = new Set([
+      'seo-daily',
+      'dept-daily',
+      'audit-full',
+      'psi',
+      'fix-wave',
+      'rank-weekly',
+      'outreach-draft',
+    ]);
     if (!allowed.has(wave)) return json(res, { error: 'invalid wave' }, 400);
 
     let siteId = (req.body && (req.body.siteId || req.body.site_id)) || null;
@@ -923,6 +1002,24 @@ export function createApp() {
     const tasks = await createPSITasks(db, opts);
     return { sync, tasks };
   }));
+
+  app.post('/api/jobs/agent-daily', async (req, res) => {
+    if (!cronOk(req)) return json(res, { error: 'forbidden' }, 403);
+    const db = supabaseAdmin();
+    if (!db) return json(res, { error: 'database not configured' }, 503);
+    req.setTimeout(0);
+    res.setTimeout(0);
+    try {
+      const siteId = (req.body && (req.body.siteId || req.body.site_id)) || null;
+      if (siteId) {
+        const out = await runWave(db, { siteId, wave: 'dept-daily', actor: 'cron' });
+        return json(res, { ran: 1, results: [{ siteId, ok: true, ms: out.ms }] });
+      }
+      json(res, await runScheduledAgentDaily(db));
+    } catch (err) {
+      json(res, { error: err.message }, 500);
+    }
+  });
 
   app.post('/api/jobs/sync', async (req, res) => {
     if (!cronOk(req)) return json(res, { error: 'forbidden' }, 403);

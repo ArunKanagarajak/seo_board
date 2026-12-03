@@ -2,7 +2,7 @@
 
 **Autonomous SEO ops** — find issues, create work, check the live site, mark **Verified**.
 
-Agents live inside the board (not a separate chat app): audit → Team Tasks → optional Playwright computer → live prove. Full reference: [PRODUCT.md](PRODUCT.md). **Company pitch / what agents do:** [docs/COMPANY-PITCH.md](docs/COMPANY-PITCH.md).
+Agents live inside the board (not a separate chat app): full **SEO department pool** crawls/audits → briefs/tasks → optional PR/CMS by autonomy → live prove. Full reference: [PRODUCT.md](PRODUCT.md). **Company pitch:** [docs/COMPANY-PITCH.md](docs/COMPANY-PITCH.md).
 
 ## What you get
 
@@ -11,18 +11,34 @@ Agents live inside the board (not a separate chat app): audit → Team Tasks →
 | Multi-tenant companies + sites | Admin → Connect Google (GSC / GA4) + optional Clarity |
 | SEO Work, Tasks, PSI, Ask | Module pages + Express API |
 | **Addressed → Verified** | Human claims a fix; API verifies with live tools before Verified |
-| **Autonomous agents** | [`agents.html`](agents.html) control room · `POST /api/agents/run` |
+| **Department agents** | [`agents.html`](agents.html) · `POST /api/agents/run` · org key vault · autonomy levels |
+
+### Clone → run
+
+1. Copy `server/.env.example` → `server/.env` and fill Supabase + Google OAuth (+ optional Anthropic/PSI).
+2. Apply `supabase/migrations/` through `0007_agent_departments.sql`.
+3. `npm install` · `npm run playwright:install` · `npm run bootstrap` · `npm start` (or `docker compose up`).
+4. Point Pages/`assets/app-config.js` at the API → Admin create company → Connect Google → Agents → `dept-daily`.
+
+Org admins can paste Anthropic / PSI / GitHub / CMS keys in the Agents UI (vault); host env is the fallback.
+
+### Autonomy levels
+
+`off` → `suggest` (default: issues/briefs) → `task` (Team Tasks) → `pr` (PR proposals, never merge) → `ship` (CMS webhook; Applied ≠ Verified).
 
 ### Agent waves
 
 | Wave | Does |
 |------|------|
-| `seo-daily` | Recon → sync / weekly review → rank issues → **idempotent Team Tasks** → PSI (if key) → Playwright home audit → sample live probes |
-| `audit-full` | Same emphasis with full computer + verify path |
-| `psi` | PageSpeed sync + Dev task clusters only |
-| `outreach-draft` | Stores a draft + **approval** row — never sends unattended |
+| `dept-daily` | Full department fan-out: crawl + specialists + briefs + tasks + PSI + computer + prove + report |
+| `seo-daily` | Same ops loop (compat) |
+| `audit-full` | Heavier QC + fix proposals |
+| `fix-wave` | PR/CMS proposals + QC only |
+| `rank-weekly` | Sync + GSC rank watch + report |
+| `psi` | PageSpeed only |
+| `outreach-draft` | Draft + approval — never sends unattended |
 
-Outreach and browser login walls require human approval in the Agents UI. Website-repo PRs are optional later; never force-merge.
+Cron: `POST /api/jobs/agent-daily` with `x-cron-secret` runs `dept-daily` for sites with `schedule_enabled`.
 
 ## Stack
 

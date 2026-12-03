@@ -1,17 +1,59 @@
 /**
- * AgentOrchestrator — Sense → Plan → Act → Prove waves for a site.
+ * AgentOrchestrator — department Sense → Plan → Act → Prove waves.
  */
 import { runRecon } from './roles/recon.js';
+import { runCrawler } from './roles/crawler.js';
+import { runTechnical } from './roles/technical.js';
+import { runOnpage } from './roles/onpage.js';
+import { runSchema } from './roles/schema.js';
+import { runLinks } from './roles/links.js';
+import { runContent } from './roles/content.js';
+import { runLocalGeo } from './roles/local_geo.js';
+import { runRankWatch } from './roles/rank_watch.js';
 import { runAnalyst } from './roles/analyst.js';
 import { runDirector } from './roles/director.js';
+import { runBriefWriter } from './roles/brief_writer.js';
 import { runPsiAgent } from './roles/psi.js';
 import { runVerifySample } from './roles/verify.js';
+import { runQcVerify } from './roles/qc_verify.js';
+import { runFixerPr } from './roles/fixer_pr.js';
+import { runFixerCms } from './roles/fixer_cms.js';
+import { runReporter } from './roles/reporter.js';
 import { draftOutreach } from './roles/outreach.js';
 import { logRun, remember, listRuns } from './memory.js';
 import { policySummary } from './policy.js';
+import { getSiteAgentSettings, upsertSiteAgentSettings } from './settings.js';
 import { auditSiteHome, getComputerStatus, getScreenshotBase64 } from './computer/playwright.js';
 
-export { listRuns, getComputerStatus, getScreenshotBase64, policySummary };
+export {
+  listRuns,
+  getComputerStatus,
+  getScreenshotBase64,
+  policySummary,
+  getSiteAgentSettings,
+};
+
+export const DEPARTMENT_ROLES = [
+  'recon',
+  'crawler',
+  'technical',
+  'onpage',
+  'schema',
+  'links',
+  'content',
+  'local-geo',
+  'rank-watch',
+  'psi',
+  'analyst',
+  'brief-writer',
+  'director',
+  'fixer-pr',
+  'fixer-cms',
+  'qc-verify',
+  'computer',
+  'reporter',
+  'outreach',
+];
 
 async function loadSite(db, siteId) {
   const { data, error } = await db
@@ -30,7 +72,6 @@ async function loadSite(db, siteId) {
 async function maybeSync(db, site) {
   try {
     const { runDailySync } = await import('../jobs.js');
-    // Daily sync walks all connections; filter detail for this site afterward.
     const all = await runDailySync(db);
     const mine = (all.results || []).filter((r) => r.site_id === site.id || r.siteId === site.id);
     return { ok: true, results: mine.length ? mine : all.results || [], tools_used: ['daily-sync'] };
@@ -49,14 +90,42 @@ async function maybeReview(db, site) {
   }
 }
 
+async function runDepartmentSense(db, site, { includeCrawl = true } = {}) {
+  const steps = [];
+  if (includeCrawl) {
+    const crawl = await runCrawler(db, site);
+    steps.push({ name: 'crawler', ...crawl });
+  }
+  steps.push({ name: 'technical', ...(await runTechnical(db, site)) });
+  steps.push({ name: 'onpage', ...(await runOnpage(db, site)) });
+  steps.push({ name: 'schema', ...(await runSchema(db, site)) });
+  steps.push({ name: 'links', ...(await runLinks(db, site)) });
+  steps.push({ name: 'content', ...(await runContent(db, site)) });
+  steps.push({ name: 'local-geo', ...(await runLocalGeo(db, site)) });
+  steps.push({ name: 'rank-watch', ...(await runRankWatch(db, site)) });
+  return steps;
+}
+
 /**
- * @param {'seo-daily'|'audit-full'|'psi'|'outreach-draft'} wave
+ * @param {'seo-daily'|'dept-daily'|'audit-full'|'psi'|'fix-wave'|'rank-weekly'|'outreach-draft'} wave
  */
-export async function runWave(db, { siteId, wave = 'seo-daily', actor = 'agent' }) {
+export async function runWave(db, { siteId, wave = 'dept-daily', actor = 'agent' }) {
   if (!db) throw new Error('database not configured');
   if (!siteId) throw new Error('siteId required');
 
   const site = await loadSite(db, siteId);
+  const settings = await getSiteAgentSettings(db, site);
+  if (settings.autonomy === 'off' && wave !== 'outreach-draft') {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'autonomy_off',
+      siteId: site.id,
+      autonomy: 'off',
+      steps: [],
+    };
+  }
+
   const started = Date.now();
   const steps = [];
 
@@ -75,9 +144,22 @@ export async function runWave(db, { siteId, wave = 'seo-daily', actor = 'agent' 
 
   try {
     if (wave === 'outreach-draft') {
-      const outreach = await draftOutreach(db, site, { actor });
-      steps.push({ name: 'outreach', ...outreach });
+      steps.push({ name: 'outreach', ...(await draftOutreach(db, site, { actor })) });
+    } else if (wave === 'psi') {
+      steps.push({ name: 'recon', ...(await runRecon(db, site)) });
+      steps.push({ name: 'psi', ...(await runPsiAgent(db, site)) });
+    } else if (wave === 'rank-weekly') {
+      steps.push({ name: 'recon', ...(await runRecon(db, site)) });
+      steps.push({ name: 'sync', ...(await maybeSync(db, site)) });
+      steps.push({ name: 'rank-watch', ...(await runRankWatch(db, site)) });
+      steps.push({ name: 'reporter', ...(await runReporter(db, site, steps)) });
+    } else if (wave === 'fix-wave') {
+      steps.push({ name: 'recon', ...(await runRecon(db, site)) });
+      steps.push({ name: 'fixer-pr', ...(await runFixerPr(db, site, { actor })) });
+      steps.push({ name: 'fixer-cms', ...(await runFixerCms(db, site, { actor })) });
+      steps.push({ name: 'qc-verify', ...(await runQcVerify(db, site)) });
     } else {
+      // seo-daily | dept-daily | audit-full
       const recon = await runRecon(db, site);
       steps.push({ name: 'recon', ...recon });
       await remember(db, {
@@ -86,39 +168,51 @@ export async function runWave(db, { siteId, wave = 'seo-daily', actor = 'agent' 
         agentRole: 'seo-recon',
         kind: 'recon',
         content: `Ready=${recon.ready}; openIssues=${recon.openIssues}; openTasks=${recon.openTasks}`,
-        meta: { providers: recon.providers },
+        meta: { providers: recon.providers, autonomy: settings.autonomy },
       });
 
-      if (wave === 'seo-daily' || wave === 'audit-full') {
-        const sync = await maybeSync(db, site);
-        steps.push({ name: 'sync', ...sync });
-        const review = await maybeReview(db, site);
-        steps.push({ name: 'review', ...review });
+      if (wave === 'seo-daily' || wave === 'dept-daily' || wave === 'audit-full') {
+        steps.push({ name: 'sync', ...(await maybeSync(db, site)) });
+        steps.push({ name: 'review', ...(await maybeReview(db, site)) });
       }
+
+      const deptSteps = await runDepartmentSense(db, site, {
+        includeCrawl: wave === 'dept-daily' || wave === 'audit-full' || wave === 'seo-daily',
+      });
+      steps.push(...deptSteps);
+
+      steps.push({ name: 'psi', ...(await runPsiAgent(db, site)) });
 
       const analyst = await runAnalyst(db, site);
-      steps.push({ name: 'analyst', role: analyst.role, count: analyst.candidates.length, tools_used: analyst.tools_used });
+      steps.push({
+        name: 'analyst',
+        role: analyst.role,
+        count: analyst.candidates.length,
+        tools_used: analyst.tools_used,
+      });
+      steps.push({ name: 'brief-writer', ...(await runBriefWriter(db, site)) });
+      steps.push({ name: 'director', ...(await runDirector(db, site, analyst)) });
 
-      const director = await runDirector(db, site, analyst);
-      steps.push({ name: 'director', ...director });
-
-      if (wave === 'psi' || wave === 'audit-full' || wave === 'seo-daily') {
-        const psi = await runPsiAgent(db, site);
-        steps.push({ name: 'psi', ...psi });
+      if (wave === 'audit-full' || wave === 'fix-wave') {
+        steps.push({ name: 'fixer-pr', ...(await runFixerPr(db, site, { actor })) });
+        steps.push({ name: 'fixer-cms', ...(await runFixerCms(db, site, { actor })) });
       }
 
-      if (wave === 'audit-full' || wave === 'seo-daily') {
-        const computer = await auditSiteHome(site);
-        steps.push({ name: 'computer', ...computer });
-        const verify = await runVerifySample(db, site);
-        steps.push({ name: 'verify', ...verify });
-      }
+      const computer = await auditSiteHome(site);
+      steps.push({ name: 'computer', ...computer });
+      steps.push({
+        name: wave === 'audit-full' ? 'qc-verify' : 'verify',
+        ...(wave === 'audit-full' ? await runQcVerify(db, site) : await runVerifySample(db, site)),
+      });
+      steps.push({ name: 'reporter', ...(await runReporter(db, site, steps)) });
     }
 
     const detail = {
       wave,
       siteId: site.id,
       domain: site.domain,
+      autonomy: settings.autonomy,
+      departments: DEPARTMENT_ROLES,
       ms: Date.now() - started,
       steps,
       policy: policySummary(),
@@ -131,6 +225,11 @@ export async function runWave(db, { siteId, wave = 'seo-daily', actor = 'agent' 
       status: 'succeeded',
       detail,
     });
+
+    await upsertSiteAgentSettings(db, site, {
+      last_wave: wave,
+      last_wave_at: new Date().toISOString(),
+    }).catch(() => null);
 
     if (job?.id) {
       await db
@@ -166,4 +265,23 @@ export async function runWave(db, { siteId, wave = 'seo-daily', actor = 'agent' 
     }
     throw err;
   }
+}
+
+export async function runScheduledAgentDaily(db) {
+  const { listSitesDueForAgentDaily } = await import('./settings.js');
+  const due = await listSitesDueForAgentDaily(db);
+  const results = [];
+  for (const row of due) {
+    try {
+      const out = await runWave(db, {
+        siteId: row.site_id,
+        wave: 'dept-daily',
+        actor: 'cron',
+      });
+      results.push({ siteId: row.site_id, ok: true, ms: out.ms, autonomy: out.autonomy });
+    } catch (err) {
+      results.push({ siteId: row.site_id, ok: false, error: String(err.message || err).slice(0, 300) });
+    }
+  }
+  return { ran: results.length, results };
 }
