@@ -1,8 +1,28 @@
 # SEO Board
 
-**Full product reference:** [PRODUCT.md](PRODUCT.md) (architecture, tenancy, credentials, onboarding, APIs, deploy).
+**Autonomous SEO ops** — find issues, create work, check the live site, mark **Verified**.
 
-Multi-tenant SEO operations board with **autonomous agents** that audit a connected site, create Team Tasks from findings, and optionally browse the live site for proof. Each company gets an organization, one or more sites, and connects **Google Search Console**, **GA4**, and optionally **Clarity**. Humans tick **Addressed** when they believe a fix is live; the API verifies with connected tools (+ Anthropic) before **Verified**. Failed claims uncheck automatically. Open **Agents** (`agents.html`) to run `seo-daily` / PSI / outreach-draft waves.
+Agents live inside the board (not a separate chat app): audit → Team Tasks → optional Playwright computer → live prove. Full reference: [PRODUCT.md](PRODUCT.md).
+
+## What you get
+
+| Capability | Where |
+|------------|--------|
+| Multi-tenant companies + sites | Admin → Connect Google (GSC / GA4) + optional Clarity |
+| SEO Work, Tasks, PSI, Ask | Module pages + Express API |
+| **Addressed → Verified** | Human claims a fix; API verifies with live tools before Verified |
+| **Autonomous agents** | [`agents.html`](agents.html) control room · `POST /api/agents/run` |
+
+### Agent waves
+
+| Wave | Does |
+|------|------|
+| `seo-daily` | Recon → sync / weekly review → rank issues → **idempotent Team Tasks** → PSI (if key) → Playwright home audit → sample live probes |
+| `audit-full` | Same emphasis with full computer + verify path |
+| `psi` | PageSpeed sync + Dev task clusters only |
+| `outreach-draft` | Stores a draft + **approval** row — never sends unattended |
+
+Outreach and browser login walls require human approval in the Agents UI. Website-repo PRs are optional later; never force-merge.
 
 ## Stack
 
@@ -11,16 +31,31 @@ Multi-tenant SEO operations board with **autonomous agents** that audit a connec
 | UI | Static HTML/JS on Cloudflare Pages |
 | API | Express on Render (`server/`) |
 | Data / Auth / Vault | Supabase |
+| Agents | `server/src/agents/` + migration `0006_agents.sql` |
+| Computer | Playwright Chromium per site under `server/data/computers/` (gitignored) |
 | Verify | Live HTTP + GSC + GA4 + Clarity + Anthropic |
 
 ## Quick setup
 
-1. **Supabase** — run migrations in `supabase/migrations/` (empty platform; no seeded customer).
+1. **Supabase** — run all migrations in `supabase/migrations/` (includes `0006_agents.sql`). Empty platform; no seeded customer.
 2. **Render** — deploy `seo-board-api` from `render.yaml`. Copy env from `server/.env.example`.
-3. **Cloudflare Pages** — set project name `seo-board`, set `assets/app-config.js` (or inject `window.GB_CONFIG`) with your Supabase anon URL/key and `apiBase` pointing at Render.
-4. **Google OAuth** — Web client; redirect URI = `https://YOUR_API_HOST/api/oauth/google/callback`.
-5. **First company** — sign in as platform admin (`admin.html`) → create company + site → **Connect Google** on the board.
-6. **Clarity (optional)** — `POST /api/sites/current/clarity` with `{ "url": "https://…/latest" }` as org admin.
+3. **Cloudflare Pages** — project `seo-board`; set `assets/app-config.js` (or `window.GB_CONFIG`) with Supabase anon URL/key and `apiBase` → Render.
+4. **Google OAuth** — Web client; redirect URI `https://YOUR_API_HOST/api/oauth/google/callback`.
+5. **First company** — platform admin (`admin.html`) → create company + site → **Connect Google**.
+6. **Agents (optional)** — `npm run playwright:install` on the API host for live browser audits; open **Agents** and run `seo-daily`.
+7. **Clarity (optional)** — `POST /api/sites/current/clarity` with `{ "url": "https://…/latest" }` as org admin.
+
+### Cron / one-click wave
+
+```http
+POST /api/agents/run
+x-cron-secret: YOUR_CRON_SECRET
+Content-Type: application/json
+
+{ "siteId": "…", "wave": "seo-daily" }
+```
+
+Authenticated admins/seo can run the same from the Agents control room (Bearer).
 
 ### Team login (optional)
 
@@ -41,11 +76,13 @@ DEFAULT_SITE_ID=…
 
 ## Addressed → Verified
 
-1. User ticks **Addressed** on a row (SEO Work, Report Easy Wins, KPIs, Tasks, …).
+1. User ticks **Addressed** on a row (SEO Work, Report, Tasks, …).
 2. API loads claim context + live probes for **that site’s** connectors.
 3. Hard fail (e.g. live HTTP still 404) → **Verify failed**, checkbox clears.
 4. Hard pass or LLM confirms from live evidence → **Verified**.
-5. Inconclusive live evidence → **Verify failed** (never trust the human tick alone for audit/fix claims).
+5. Inconclusive live evidence → **Verify failed** (never trust the tick alone).
+
+Agent-created tasks still follow this path — Addressed remain the claim; Verified is proof.
 
 ## Product rules
 
@@ -55,8 +92,9 @@ See [PRODUCT-RULEBOOK.md](PRODUCT-RULEBOOK.md) for roles, org isolation, and syn
 
 ```bash
 npm start                 # API on :8787
-npm run test:product      # unit tests
+npm run test:product      # unit tests (includes agent policy)
 npm run deploy:cf         # Cloudflare Pages bundle
+npm run playwright:install  # Chromium for agent computer
 ```
 
 Sample GitHub Actions YAMLs (Pages deploy, PSI, refresh) are in `docs/github-workflows/`. Copy them to `.github/workflows/` after granting the `workflow` OAuth scope on the pushing account.
