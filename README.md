@@ -15,6 +15,20 @@ This repository is the full product: UI, API, migrations, agents, computer (Play
 
 ---
 
+## New: multi-model agents, MCP, AI visibility (Dec 2026)
+
+| What | Where |
+|------|-------|
+| AI-search visibility (ChatGPT / Perplexity / Gemini / Claude mention + citation per buyer question) | `aeo.html`, waves `aeo-weekly`, `content-engine` |
+| Any model, free/local first: Anthropic, OpenAI, Gemini, Perplexity, OpenRouter, Groq, DeepSeek, Mistral, Together, NVIDIA NIM, Hugging Face, Ollama, any OpenAI-compatible URL | `server/src/llm/gateway.js`, `router.js`; Agents → Model routing |
+| Chat agents (OpenClaw, Hermes, Claude, Cursor) run the department | `POST /mcp`, Agents → MCP agent tokens, `integrations/` |
+| Learns from verified fixes (playbooks → SKILL.md) | `server/src/agents/playbooks.js` |
+| Plans | [docs/PRODUCT-PLAN.md](docs/PRODUCT-PLAN.md), [docs/BUSINESS-PLAN.md](docs/BUSINESS-PLAN.md) |
+
+Apply migrations `0008`–`0010` before using these features.
+
+---
+
 ## What problem it solves
 
 Marketing and SEO teams usually:
