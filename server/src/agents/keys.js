@@ -8,7 +8,16 @@ const ENV_MAP = {
   psi: 'GOOGLE_PAGESPEED_API_KEY',
   github: 'GITHUB_TOKEN',
   cms: 'CMS_WEBHOOK_SECRET',
+  openai: 'OPENAI_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  groq: 'GROQ_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+  perplexity: 'PERPLEXITY_API_KEY',
+  wordpress: 'WORDPRESS_APP_PASSWORD',
 };
+
+/** Providers an org may store in the vault. */
+export const SECRET_PROVIDERS = Object.keys(ENV_MAP);
 
 async function readVaultSecret(db, vaultSecretId) {
   if (!vaultSecretId || !db) return null;
@@ -44,7 +53,7 @@ export async function upsertOrgSecret(db, { organizationId, provider, secret, me
   const writeDb = actorDb || db || supabaseAdmin();
   if (!writeDb) throw new Error('database not configured');
   if (!organizationId || !provider) throw new Error('organizationId and provider required');
-  if (!['anthropic', 'psi', 'github', 'cms'].includes(provider)) {
+  if (!SECRET_PROVIDERS.includes(provider)) {
     throw new Error('invalid provider');
   }
   const name = `org-${provider}-${organizationId}`;
@@ -73,7 +82,7 @@ export async function upsertOrgSecret(db, { organizationId, provider, secret, me
 }
 
 export async function listOrgSecretStatus(db, organizationId) {
-  const providers = ['anthropic', 'psi', 'github', 'cms'];
+  const providers = SECRET_PROVIDERS;
   const out = [];
   for (const provider of providers) {
     const row = await getOrgSecretRow(db, organizationId, provider);

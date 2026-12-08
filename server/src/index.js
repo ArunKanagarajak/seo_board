@@ -39,6 +39,7 @@ import {
   getScreenshotBase64,
   policySummary,
   DEPARTMENT_ROLES,
+  WAVES,
 } from './agents/orchestrator.js';
 import {
   getSiteAgentSettings,
@@ -776,7 +777,7 @@ export function createApp() {
   app.get('/api/agents/policy', async (req, res) => {
     const actor = await actorFrom(req, req.db);
     if (!requireActor(actor, res)) return;
-    json(res, { ...policySummary(), departments: DEPARTMENT_ROLES, autonomyLevels: AUTONOMY });
+    json(res, { ...policySummary(), departments: DEPARTMENT_ROLES, waves: WAVES, autonomyLevels: AUTONOMY });
   });
 
   app.get('/api/sites/current/agent-settings', async (req, res) => {
@@ -933,15 +934,7 @@ export function createApp() {
     const db = cron ? supabaseAdmin() : req.db;
     if (!db) return json(res, { error: 'database not configured' }, 503);
     const wave = String((req.body && req.body.wave) || 'dept-daily');
-    const allowed = new Set([
-      'seo-daily',
-      'dept-daily',
-      'audit-full',
-      'psi',
-      'fix-wave',
-      'rank-weekly',
-      'outreach-draft',
-    ]);
+    const allowed = new Set(WAVES);
     if (!allowed.has(wave)) return json(res, { error: 'invalid wave' }, 400);
 
     let siteId = (req.body && (req.body.siteId || req.body.site_id)) || null;
@@ -967,6 +960,120 @@ export function createApp() {
     } catch (err) {
       json(res, { error: err.message }, 500);
     }
+  });
+
+  // ── AEO / AI-search visibility + content engine ─────────────────────────
+  app.get('/api/sites/current/aeo', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const db = req.db;
+    const since = new Date(Date.now() - 90 * 86400000).toISOString();
+    const [{ data: prompts, error: pErr }, { data: checks }] = await Promise.all([
+      db.from('aeo_prompts').select('id, prompt, intent, source, impressions, status')
+        .eq('site_id', site.row.id).order('impressions', { ascending: false, nullsFirst: false }).limit(200),
+      db.from('aeo_checks').select('prompt_id, engine, model, mentioned, cited, position, competitors_mentioned, citations, answer_excerpt, created_at')
+        .eq('site_id', site.row.id).gte('created_at', since).order('created_at', { ascending: false }).limit(2000),
+    ]);
+    if (pErr) return json(res, { error: pErr.message, hint: 'apply supabase/migrations/0008_aeo_content.sql' }, 500);
+    // Latest check per (prompt, engine)
+    const latest = new Map();
+    for (const c of checks || []) {
+      const k = `${c.prompt_id}|${c.engine}`;
+      if (!latest.has(k)) latest.set(k, c);
+    }
+    const rows = [...latest.values()];
+    const engines = [...new Set(rows.map((r) => r.engine))];
+    const comp = {};
+    rows.forEach((r) => (r.competitors_mentioned || []).forEach((n) => { comp[n] = (comp[n] || 0) + 1; }));
+    const byEngine = engines.map((e) => {
+      const list = rows.filter((r) => r.engine === e);
+      return { engine: e, checks: list.length, mentioned: list.filter((r) => r.mentioned).length, cited: list.filter((r) => r.cited).length };
+    });
+    // Weekly trend of mention rate
+    const weeks = {};
+    for (const c of checks || []) {
+      const d = new Date(c.created_at);
+      d.setUTCDate(d.getUTCDate() - d.getUTCDay());
+      const w = d.toISOString().slice(0, 10);
+      weeks[w] ||= { week: w, checks: 0, mentioned: 0 };
+      weeks[w].checks += 1;
+      if (c.mentioned) weeks[w].mentioned += 1;
+    }
+    json(res, {
+      summary: {
+        prompts: (prompts || []).length,
+        checks: rows.length,
+        mentionRate: rows.length ? Math.round((100 * rows.filter((r) => r.mentioned).length) / rows.length) : null,
+        citationRate: rows.length ? Math.round((100 * rows.filter((r) => r.cited).length) / rows.length) : null,
+      },
+      engines: byEngine,
+      competitors: Object.entries(comp).sort((a, b) => b[1] - a[1]).slice(0, 15).map(([name, hits]) => ({ name, hits })),
+      trend: Object.values(weeks).sort((a, b) => a.week.localeCompare(b.week)),
+      prompts: (prompts || []).map((p) => ({ ...p, results: rows.filter((r) => r.prompt_id === p.id) })),
+    });
+  });
+
+  app.post('/api/sites/current/aeo/prompts', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canWriteTask(site.role) && !actor.isPlatformAdmin) return json(res, { error: 'forbidden' }, 403);
+    const list = [].concat((req.body && req.body.prompts) || (req.body && req.body.prompt) || [])
+      .map((p) => String(p).trim()).filter((p) => p.length >= 5).slice(0, 50);
+    if (!list.length) return json(res, { error: 'prompt(s) required' }, 400);
+    const { classifyIntent } = await import('./agents/aeo-lib.js');
+    const { error } = await req.db.from('aeo_prompts').upsert(
+      list.map((prompt) => ({ organization_id: site.row.organization_id, site_id: site.row.id, prompt, source: 'manual', intent: classifyIntent(prompt) })),
+      { onConflict: 'site_id,prompt', ignoreDuplicates: true }
+    );
+    if (error) return json(res, { error: error.message }, 400);
+    json(res, { ok: true, added: list.length });
+  });
+
+  app.get('/api/sites/current/content-drafts', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const { data, error } = await req.db.from('content_drafts')
+      .select('id, kind, title, slug, meta_description, body_md, schema_jsonld, status, model, published_url, publish_detail, created_at, updated_at')
+      .eq('site_id', site.row.id).order('created_at', { ascending: false }).limit(100);
+    if (error) return json(res, { error: error.message }, 500);
+    json(res, { drafts: data || [] });
+  });
+
+  app.post('/api/content-drafts/:id/decide', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    if (!canWriteTask(site.role) && !actor.isPlatformAdmin) return json(res, { error: 'forbidden' }, 403);
+    const status = String((req.body && req.body.status) || '');
+    if (!['approved', 'rejected', 'draft'].includes(status)) return json(res, { error: 'status must be approved|rejected|draft' }, 400);
+    const patch = { status, decided_by: actor.email || actor.userId, updated_at: new Date().toISOString() };
+    if (req.body && typeof req.body.body_md === 'string') patch.body_md = req.body.body_md.slice(0, 60000);
+    if (req.body && typeof req.body.title === 'string') patch.title = req.body.title.slice(0, 200);
+    const { data, error } = await req.db.from('content_drafts').update(patch)
+      .eq('id', req.params.id).eq('site_id', site.row.id).select('id, status').maybeSingle();
+    if (error) return json(res, { error: error.message }, 400);
+    if (!data) return json(res, { error: 'not found' }, 404);
+    json(res, { ok: true, draft: data });
+  });
+
+  app.get('/api/llm/providers', async (req, res) => {
+    const actor = await actorFrom(req, req.db);
+    if (!requireActor(actor, res)) return;
+    const site = await resolveSite(req, actor);
+    if (site.error) return json(res, { error: site.error }, site.status);
+    const { availableProviders, PROVIDERS, defaultOrder } = await import('./llm/gateway.js');
+    const ready = await availableProviders(req.db, site.row.organization_id, Object.keys(PROVIDERS));
+    json(res, {
+      order: defaultOrder(),
+      providers: Object.keys(PROVIDERS).map((name) => ({ name, ready: ready.some((r) => r.name === name), source: ready.find((r) => r.name === name)?.source || 'none' })),
+    });
   });
 
   // Body (optional): { "siteId": "<uuid>" } to limit to one site; default is every active site.

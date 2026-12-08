@@ -20,6 +20,11 @@ import { runFixerPr } from './roles/fixer_pr.js';
 import { runFixerCms } from './roles/fixer_cms.js';
 import { runReporter } from './roles/reporter.js';
 import { draftOutreach } from './roles/outreach.js';
+import { runQuestionMiner } from './roles/question_miner.js';
+import { runAiVisibility } from './roles/ai_visibility.js';
+import { runContentWriter } from './roles/content_writer.js';
+import { runLlmsTxt } from './roles/llms_txt.js';
+import { runPublisher } from './roles/publisher.js';
 import { logRun, remember, listRuns } from './memory.js';
 import { policySummary } from './policy.js';
 import { getSiteAgentSettings, upsertSiteAgentSettings } from './settings.js';
@@ -53,7 +58,33 @@ export const DEPARTMENT_ROLES = [
   'computer',
   'reporter',
   'outreach',
+  'question-miner',
+  'ai-visibility',
+  'llms-txt',
+  'content-writer',
+  'publisher',
 ];
+
+export const WAVES = [
+  'dept-daily',
+  'seo-daily',
+  'audit-full',
+  'fix-wave',
+  'rank-weekly',
+  'psi',
+  'outreach-draft',
+  'aeo-weekly',
+  'content-engine',
+];
+
+/** Run a step without letting one agent's crash kill the whole wave. */
+async function safeStep(name, fn) {
+  try {
+    return { name, ...(await fn()) };
+  } catch (err) {
+    return { name, ok: false, error: String(err.message || err).slice(0, 300) };
+  }
+}
 
 async function loadSite(db, siteId) {
   const { data, error } = await db
@@ -107,7 +138,7 @@ async function runDepartmentSense(db, site, { includeCrawl = true } = {}) {
 }
 
 /**
- * @param {'seo-daily'|'dept-daily'|'audit-full'|'psi'|'fix-wave'|'rank-weekly'|'outreach-draft'} wave
+ * @param {'seo-daily'|'dept-daily'|'audit-full'|'psi'|'fix-wave'|'rank-weekly'|'outreach-draft'|'aeo-weekly'|'content-engine'} wave
  */
 export async function runWave(db, { siteId, wave = 'dept-daily', actor = 'agent' }) {
   if (!db) throw new Error('database not configured');
@@ -152,6 +183,18 @@ export async function runWave(db, { siteId, wave = 'dept-daily', actor = 'agent'
       steps.push({ name: 'recon', ...(await runRecon(db, site)) });
       steps.push({ name: 'sync', ...(await maybeSync(db, site)) });
       steps.push({ name: 'rank-watch', ...(await runRankWatch(db, site)) });
+      steps.push({ name: 'reporter', ...(await runReporter(db, site, steps)) });
+    } else if (wave === 'aeo-weekly') {
+      steps.push({ name: 'recon', ...(await runRecon(db, site)) });
+      steps.push(await safeStep('question-miner', () => runQuestionMiner(db, site)));
+      steps.push(await safeStep('ai-visibility', () => runAiVisibility(db, site)));
+      steps.push(await safeStep('llms-txt', () => runLlmsTxt(db, site)));
+      steps.push({ name: 'reporter', ...(await runReporter(db, site, steps)) });
+    } else if (wave === 'content-engine') {
+      steps.push({ name: 'recon', ...(await runRecon(db, site)) });
+      steps.push(await safeStep('question-miner', () => runQuestionMiner(db, site)));
+      steps.push(await safeStep('content-writer', () => runContentWriter(db, site)));
+      steps.push(await safeStep('publisher', () => runPublisher(db, site, { actor })));
       steps.push({ name: 'reporter', ...(await runReporter(db, site, steps)) });
     } else if (wave === 'fix-wave') {
       steps.push({ name: 'recon', ...(await runRecon(db, site)) });

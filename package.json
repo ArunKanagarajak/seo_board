@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Multi-tenant SEO Board with autonomous SEO agents — audit, task, live verify, optional browser computer.",
+  "description": "Open-source AI SEO department: audit, AI-search visibility (AEO), content engine, any-model agents, live verify.",
   "scripts": {
     "fetch-data": "node scripts/fetch-data.mjs",
     "deploy:cf": "node scripts/deploy-cloudflare.mjs",
@@ -12,7 +12,7 @@
     "start": "node server/src/index.js",
     "api": "node server/src/index.js",
     "psi:weekly": "node scripts/psi-weekly.mjs",
-    "test:product": "node --test server/test/scope.test.mjs server/test/psi.test.mjs server/test/jobs-model.test.mjs server/test/team-auth.test.mjs server/test/ack.test.mjs server/test/agents-policy.test.mjs server/test/agents-autonomy.test.mjs",
+    "test:product": "node --test server/test/scope.test.mjs server/test/psi.test.mjs server/test/jobs-model.test.mjs server/test/team-auth.test.mjs server/test/ack.test.mjs server/test/agents-policy.test.mjs server/test/agents-autonomy.test.mjs server/test/aeo.test.mjs",
     "playwright:install": "npx playwright install chromium",
     "bootstrap": "node scripts/bootstrap-product.mjs"
   },

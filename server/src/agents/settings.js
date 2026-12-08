@@ -59,6 +59,19 @@ export async function upsertSiteAgentSettings(db, site, patch = {}) {
     last_wave_at: patch.last_wave_at !== undefined ? patch.last_wave_at : current.last_wave_at,
     updated_at: new Date().toISOString(),
   };
+  // AEO / publishing fields (migration 0008) — written only when the column exists or a value is
+  // supplied, so saving autonomy on a DB without 0008 keeps working.
+  const has = (k) => patch[k] !== undefined && (k in current || (patch[k] !== '' && patch[k] !== null));
+  if (has('brand_name')) row.brand_name = patch.brand_name ? String(patch.brand_name).slice(0, 120) : null;
+  if (has('competitors')) {
+    const list = Array.isArray(patch.competitors) ? patch.competitors : String(patch.competitors || '').split(',');
+    row.competitors = list.map((c) => String(c).trim().toLowerCase()).filter(Boolean).slice(0, 20);
+  }
+  if (has('wordpress_url')) row.wordpress_url = patch.wordpress_url || null;
+  if (has('wordpress_user')) row.wordpress_user = patch.wordpress_user || null;
+  if (has('aeo_prompt_limit')) {
+    row.aeo_prompt_limit = Math.min(200, Math.max(1, Number(patch.aeo_prompt_limit) || 15));
+  }
   const { data, error } = await db
     .from('site_agent_settings')
     .upsert(row, { onConflict: 'site_id' })

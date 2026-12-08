@@ -43,6 +43,8 @@
         <option value="rank-weekly">rank-weekly</option>
         <option value="psi">psi only</option>
         <option value="outreach-draft">outreach-draft</option>
+        <option value="aeo-weekly">aeo-weekly (AI search visibility + llms.txt)</option>
+        <option value="content-engine">content-engine (questions → drafts → publish)</option>
       </select>
     </label>
     <button type="button" id="run">Run wave</button>
@@ -81,6 +83,18 @@
             <option value="true">true</option>
           </select>
         </label>
+        <label>Brand name (AI visibility)
+          <input id="brand_name" placeholder="Rytsense Technologies">
+        </label>
+        <label>Competitors (comma domains)
+          <input id="competitors" placeholder="rival1.com, rival2.com">
+        </label>
+        <label>WordPress URL
+          <input id="wordpress_url" type="url" placeholder="https://example.com">
+        </label>
+        <label>WordPress user
+          <input id="wordpress_user" placeholder="api-user">
+        </label>
         <button type="button" id="save-settings">Save settings</button>
       </div>
       <p class="muted">Default suggest = issues/briefs only. task creates Team Tasks. pr/ship need approvals for risky acts.</p>
@@ -94,6 +108,12 @@
             <option value="psi">psi</option>
             <option value="github">github</option>
             <option value="cms">cms (webhook URL)</option>
+            <option value="openai">openai (ChatGPT)</option>
+            <option value="perplexity">perplexity (Sonar)</option>
+            <option value="gemini">gemini</option>
+            <option value="openrouter">openrouter (any model, free tier)</option>
+            <option value="groq">groq (fast open models)</option>
+            <option value="wordpress">wordpress (application password)</option>
           </select>
         </label>
         <label>Secret
@@ -158,6 +178,10 @@
     document.getElementById('crawl_limit').value = s.crawl_limit || 40;
     document.getElementById('repo_url').value = s.repo_url || '';
     document.getElementById('schedule_enabled').value = String(Boolean(s.schedule_enabled));
+    document.getElementById('brand_name').value = s.brand_name || '';
+    document.getElementById('competitors').value = (s.competitors || []).join(', ');
+    document.getElementById('wordpress_url').value = s.wordpress_url || '';
+    document.getElementById('wordpress_user').value = s.wordpress_user || '';
     autoBadge.textContent = 'Autonomy: ' + (s.autonomy || 'suggest') +
       (s.last_wave ? (' · last ' + s.last_wave + (s.last_wave_at ? ' @ ' + s.last_wave_at : '')) : '');
     deptsEl.innerHTML = (body.departments || []).map(function (d) {
@@ -253,6 +277,10 @@
           crawl_limit: Number(document.getElementById('crawl_limit').value),
           repo_url: document.getElementById('repo_url').value,
           schedule_enabled: document.getElementById('schedule_enabled').value === 'true',
+          brand_name: document.getElementById('brand_name').value,
+          competitors: document.getElementById('competitors').value,
+          wordpress_url: document.getElementById('wordpress_url').value,
+          wordpress_user: document.getElementById('wordpress_user').value,
         }),
       });
       var body = await res.json();
